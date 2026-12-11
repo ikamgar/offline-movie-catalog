@@ -1,0 +1,271 @@
+[CmdletBinding()]
+param(
+  [string]$PackageDir = '',
+  [string]$ExpectedNodeVersion = '22.23.5',
+  [string]$ExpectedNodeSha256 = '247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a',
+  [switch]$RequireSharp
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Fail([string]$Message) {
+  Write-Error $Message
+  exit 1
+}
+
+if ([string]::IsNullOrWhiteSpace($PackageDir)) {
+  $PackageDir = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'MovieCatalog-Stage', 'MovieCatalog-Windows-x64')
+}
+if (-not (Test-Path -LiteralPath $PackageDir -PathType Container)) {
+  Fail "Package directory does not exist: $PackageDir"
+}
+$PackageDir = (Resolve-Path -LiteralPath $PackageDir).Path
+
+$RuntimeNode = Join-Path $PackageDir 'runtime\node.exe'
+$AppDir = Join-Path $PackageDir 'app'
+$ManifestPath = Join-Path $PackageDir 'manifest.json'
+$ReadmePath = Join-Path $PackageDir 'README-Windows.txt'
+
+# 1. Verify top-level files and directories
+foreach ($reqFile in @($RuntimeNode, $ManifestPath, $ReadmePath)) {
+  if (-not (Test-Path -LiteralPath $reqFile -PathType Leaf)) {
+    Fail "Missing required package file: $reqFile"
+  }
+}
+if (-not (Test-Path -LiteralPath $AppDir -PathType Container)) {
+  Fail "Missing required app directory: $AppDir"
+}
+
+# 2. Verify manifest.json parses cleanly
+$manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($manifest.architecture -ne 'x64' -or $manifest.targetPlatform -ne 'win32') {
+  Fail "Invalid manifest platform metadata: $($manifest.targetPlatform)/$($manifest.architecture)"
+}
+
+# 3. Verify bundled node.exe version, architecture, platform, and SHA-256
+$actualSha = (Get-FileHash -LiteralPath $RuntimeNode -Algorithm SHA256).Hash.ToLowerInvariant()
+if (-not [string]::IsNullOrWhiteSpace($ExpectedNodeSha256)) {
+  $expSha = $ExpectedNodeSha256.Trim().ToLowerInvariant()
+  if ($actualSha -ne $expSha) {
+    Fail "Bundled runtime\node.exe SHA-256 mismatch. Expected: $expSha, Actual: $actualSha"
+  }
+}
+
+$nodeIdentity = (& $RuntimeNode -p "process.version + '|' + process.arch + '|' + process.platform").Trim()
+if ($LASTEXITCODE -ne 0) {
+  Fail "Failed to execute bundled node.exe at $RuntimeNode"
+}
+$expectedIdentity = "v$ExpectedNodeVersion|x64|win32"
+if ($nodeIdentity -ne $expectedIdentity) {
+  Fail "Bundled node.exe identity mismatch. Expected '$expectedIdentity', got '$nodeIdentity'"
+}
+
+# 4. Verify required entry points, scripts, static assets, and fonts
+$requiredAppFiles = @(
+  'package.json',
+  'package-lock.json',
+  'server.js',
+  'index.html',
+  'config.example.json',
+  'Start.bat',
+  'Stop.bat',
+  'scripts\supervisor.js',
+  'scripts\print-urls.js',
+  'server\config.js',
+  'server\logger.js',
+  'server\stop-file.js',
+  'server\auth\auth.js',
+  'server\orders\order-manager.js',
+  'server\realtime\ws-server.js',
+  'backend\constants.js',
+  'backend\indexer.js',
+  'backend\scanner.js',
+  'backend\thumbs.js',
+  'backend\watcher.js',
+  'js\package.json',
+  'js\app.js',
+  'js\boot.js',
+  'js\config.js',
+  'js\store.js',
+  'css\themes.css',
+  'css\main.css',
+  'css\components.css',
+  'css\modals.css',
+  'css\admin.css',
+  'css\mobile.css',
+  'css\print.css',
+  'assets\fonts\Vazirmatn-Variable.woff2',
+  'assets\fonts\OFL.txt'
+)
+foreach ($rel in $requiredAppFiles) {
+  $full = Join-Path $AppDir $rel
+  if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+    Fail "Missing required runtime file in app/: $rel"
+  }
+}
+
+# 5. Verify forbidden dev/test/secret/mutable files are NOT in package
+$forbiddenTopPaths = @(
+  '.git', '.github', '.aistudio', 'test', 'docs', 'data', 'logs', 'Library',
+  'config.json', 'bun.lock', 'eslint.config.js', 'install.bat',
+  'test-results', 'playwright-report', '.env', '.env.local',
+  'scripts\run-tests.js', 'scripts\bench.js', 'scripts\bench-lag-monitor.js',
+  'scripts\make-fixture-library.js'
+)
+foreach ($rel in $forbiddenTopPaths) {
+  $full = Join-Path $AppDir $rel
+  if (Test-Path -LiteralPath $full) {
+    Fail "Forbidden development/mutable path found in staged app/: $rel"
+  }
+}
+
+$forbiddenPatterns = Get-ChildItem -LiteralPath $AppDir -Recurse -Force | Where-Object {
+  ($_.Name -like '.env*') -or ($_.Name -eq 'Thumbs.db') -or ($_.Name -eq '.DS_Store') -or ($_.Name -like '*.log')
+}
+if ($forbiddenPatterns) {
+  $firstBad = ($forbiddenPatterns | Select-Object -First 1).FullName
+  Fail "Forbidden artifact or log file found inside staged package: $firstBad"
+}
+
+# 6. Verify production node_modules (no devDeps, no Linux native binaries)
+$nodeModulesDir = Join-Path $AppDir 'node_modules'
+if (-not (Test-Path -LiteralPath $nodeModulesDir -PathType Container)) {
+  Fail 'Missing app\node_modules directory.'
+}
+foreach ($devMod in @('eslint', 'playwright', 'playwright-core')) {
+  if (Test-Path -LiteralPath (Join-Path $nodeModulesDir $devMod)) {
+    Fail "Development dependency '$devMod' should not be installed in production app\node_modules."
+  }
+}
+
+$linuxBinaries = Get-ChildItem -LiteralPath $nodeModulesDir -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
+  $_.FullName -match 'sharp-linux|linux-x64|linux-arm64' -or ($_.Extension -eq '.so')
+}
+if ($linuxBinaries) {
+  $firstLinux = ($linuxBinaries | Select-Object -First 1).FullName
+  Fail "Linux native binary detected in app\node_modules (must be built on Windows): $firstLinux"
+}
+
+# 7. Probe runtime modules using bundled node.exe
+$probeScript = @'
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const appDir = process.cwd();
+
+(async () => {
+  const expressPkg = require(path.join(appDir, 'node_modules', 'express', 'package.json'));
+  const express = require(path.join(appDir, 'node_modules', 'express'));
+  if (typeof express !== 'function') throw new Error('express failed to export function');
+
+  const wsPkg = require(path.join(appDir, 'node_modules', 'ws', 'package.json'));
+  const ws = require(path.join(appDir, 'node_modules', 'ws'));
+  if (typeof ws.WebSocketServer !== 'function') throw new Error('ws.WebSocketServer missing');
+
+  const srv = require(path.join(appDir, 'server.js'));
+  if (typeof srv.createServer !== 'function') throw new Error('server.js createServer missing');
+
+  const sharpDirExists = fs.existsSync(path.join(appDir, 'node_modules', 'sharp'));
+  let sharpLoaded = false;
+  let sharpVersion = null;
+  let sharpWebpBytes = 0;
+  let sharpError = null;
+
+  try {
+    const sharpPkg = require(path.join(appDir, 'node_modules', 'sharp', 'package.json'));
+    sharpVersion = sharpPkg.version;
+    const sharp = require(path.join(appDir, 'node_modules', 'sharp'));
+    const out = await sharp({
+      create: { width: 4, height: 4, channels: 4, background: { r: 20, g: 180, b: 90, alpha: 1 } }
+    }).resize({ width: 2 }).webp({ quality: 75 }).toBuffer();
+    if (!Buffer.isBuffer(out) || out.length < 12 ||
+        out.slice(0, 4).toString('ascii') !== 'RIFF' ||
+        out.slice(8, 12).toString('ascii') !== 'WEBP') {
+      throw new Error('sharp WebP output header invalid');
+    }
+    sharpLoaded = true;
+    sharpWebpBytes = out.length;
+  } catch (err) {
+    sharpError = err && err.message ? err.message : String(err);
+  }
+
+  const { createThumbService } = require(path.join(appDir, 'backend', 'thumbs'));
+  const tmpThumbs = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-verify-thumbs-'));
+  let fallbackOk = false;
+  try {
+    const thumbSvc = createThumbService({ thumbsDir: tmpThumbs, loadSharp: () => null, log: () => {} });
+    const res = await thumbSvc.get('nonexistent.jpg', 1000, 300);
+    fallbackOk = (res === null);
+  } finally {
+    fs.rmSync(tmpThumbs, { recursive: true, force: true });
+  }
+  if (!fallbackOk) throw new Error('backend/thumbs fallback did not return null');
+
+  console.log(JSON.stringify({
+    nodeVersion: process.version,
+    arch: process.arch,
+    platform: process.platform,
+    expressVersion: expressPkg.version,
+    wsVersion: wsPkg.version,
+    sharpDirExists,
+    sharpLoaded,
+    sharpVersion,
+    sharpWebpBytes,
+    sharpError,
+    thumbsFallbackVerified: fallbackOk
+  }));
+  process.exit(0);
+})().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
+'@
+
+$tmpProbe = Join-Path ([System.IO.Path]::GetTempPath()) ('mc-verify-probe-' + [System.Guid]::NewGuid().ToString('N') + '.cjs')
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($tmpProbe, ($probeScript + "`n"), $utf8NoBom)
+
+Push-Location $AppDir
+try {
+  $probeLines = @(& $RuntimeNode $tmpProbe)
+  if ($LASTEXITCODE -ne 0) {
+    Fail "Bundled runtime module verification failed inside $AppDir"
+  }
+  $probeOut = (($probeLines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -Last 1).Trim()
+} finally {
+  Pop-Location
+  Remove-Item -LiteralPath $tmpProbe -Force -ErrorAction SilentlyContinue
+}
+
+$probe = $probeOut | ConvertFrom-Json
+if ($probe.sharpDirExists -and -not $probe.sharpLoaded) {
+  Fail "sharp is installed in node_modules but failed native verification: $($probe.sharpError)"
+}
+if ($RequireSharp -and -not $probe.sharpLoaded) {
+  Fail "sharp is required (-RequireSharp) but is not available: $($probe.sharpError)"
+}
+
+# Calculate total staged package size
+$totalBytes = (Get-ChildItem -LiteralPath $PackageDir -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
+$sizeMB = [Math]::Round($totalBytes / 1MB, 2)
+
+$summary = [ordered]@{
+  verified = $true
+  packageDir = $PackageDir
+  version = $manifest.version
+  nodeVersion = $probe.nodeVersion
+  architecture = $probe.arch
+  platform = $probe.platform
+  nodeExeSha256 = $actualSha
+  expressVersion = $probe.expressVersion
+  wsVersion = $probe.wsVersion
+  sharpAvailable = [bool]$probe.sharpLoaded
+  sharpVersion = $probe.sharpVersion
+  sharpWebpBytes = $probe.sharpWebpBytes
+  thumbsFallbackVerified = [bool]$probe.thumbsFallbackVerified
+  totalBytes = [long]$totalBytes
+  totalSizeMB = $sizeMB
+}
+
+Write-Output ($summary | ConvertTo-Json -Depth 4)
