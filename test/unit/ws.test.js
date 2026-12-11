@@ -449,4 +449,129 @@ describe('WebSocket (characterization)', () => {
       client2.close();
     });
   });
+
+  // ── P5-Step6 (P5-AUDIT-06): Game platforms preserved across WS & orders ──
+
+  describe('P5-Step6 — Game platforms across selection:update and orders:save', () => {
+    it('preserves single and dual Game platforms through indexer re-hydration and order persistence without leaking internal fields', async () => {
+      const gameServer = await startTestServer({
+        tree: {
+          'Movies/Action/0001- Heat 1995.jpg': true,
+          'Games/PS4/Ghost Rider.jpg': true,
+          'Games/PS5/Ghost Rider.jpg': true,
+          'Games/PS5/Elden Ring.jpg': true
+        },
+        admin: { username: 'admin', password: 'testadmin123456' }
+      });
+
+      const customer = new CollectingClient(gameServer.wsUrl);
+      const manager = new CollectingClient(gameServer.wsUrl);
+      try {
+        const token = await loginAsAdminWs(gameServer.baseUrl);
+        await customer.connect('customer');
+        await manager.connect('manager', token);
+
+        await customer.waitFor('hello:ack');
+        await customer.waitFor('selection:state');
+        await manager.waitFor('hello:ack');
+        await manager.waitFor('selection:state');
+        await manager.waitFor('orders:list');
+
+        // Customer selects a Movie, a dual-platform Game, and a single-platform Game
+        const selectionInput = [
+          { uid: '0001', title: 'Forged', type: 'Movie', platforms: ['PS4'] },
+          { uid: 'game:ghost rider', title: 'Ghost Rider', type: 'Game' },
+          { uid: 'game:elden ring', title: 'Elden Ring', type: 'Game' }
+        ];
+        customer.send({ type: 'selection:update', payload: { movies: selectionInput } });
+
+        const state = await manager.waitFor('selection:state');
+        assert.equal(state.payload.movies.length, 3);
+
+        const selMovie = state.payload.movies.find(m => m.uid === '0001');
+        const selDual = state.payload.movies.find(m => m.uid === 'game:ghost rider');
+        const selSingle = state.payload.movies.find(m => m.uid === 'game:elden ring');
+
+        assert.equal(selMovie.title, 'Heat', 'Movie re-hydrated from indexer');
+        assert.equal('platforms' in selMovie, false, 'Movie must not gain platforms');
+        assert.equal(selMovie.absolutePosterPath, undefined, 'SEC-08: Movie must not leak absolutePosterPath');
+
+        assert.deepEqual(selDual.platforms, ['PS4', 'PS5'], 'dual-platform Game keeps PS4 and PS5 in selection:state');
+        assert.equal(selDual.absolutePosterPath, undefined, 'SEC-08: Game must not leak absolutePosterPath');
+        assert.deepEqual(selSingle.platforms, ['PS5'], 'single-platform Game keeps PS5 in selection:state');
+        assert.equal(selSingle.absolutePosterPath, undefined, 'SEC-08: Game must not leak absolutePosterPath');
+
+        // Manager saves the selection as an order
+        manager.send({ type: 'orders:save', payload: { movies: state.payload.movies } });
+        const saved = await manager.waitFor('orders:saved');
+        const order = saved.payload.order;
+        assert.equal(order.movies.length, 3);
+
+        const ordMovie = order.movies.find(m => m.uid === '0001');
+        const ordDual = order.movies.find(m => m.uid === 'game:ghost rider');
+        const ordSingle = order.movies.find(m => m.uid === 'game:elden ring');
+
+        assert.deepEqual(Object.keys(ordMovie).sort(), [
+          'genres', 'id', 'poster', 'title', 'type', 'uid', 'year'
+        ].sort(), 'Movie order snapshot keeps exact 7-key contract');
+        assert.deepEqual(ordDual.platforms, ['PS4', 'PS5'], 'saved order preserves dual Game platforms');
+        assert.deepEqual(ordSingle.platforms, ['PS5'], 'saved order preserves single Game platform');
+        assert.equal(ordDual.absolutePosterPath, undefined, 'SEC-08: saved order must not leak absolutePosterPath');
+
+        // Verify orders:list returns the same persisted platforms
+        manager.send({ type: 'orders:list', payload: {} });
+        const listed = await manager.waitFor('orders:list');
+        const listedOrder = listed.payload.orders.find(o => o.id === order.id);
+        assert.ok(listedOrder, 'order appears in orders:list');
+        assert.deepEqual(listedOrder.movies.find(m => m.uid === 'game:ghost rider').platforms, ['PS4', 'PS5']);
+        assert.deepEqual(listedOrder.movies.find(m => m.uid === 'game:elden ring').platforms, ['PS5']);
+        assert.equal('platforms' in listedOrder.movies.find(m => m.uid === '0001'), false);
+      } finally {
+        await customer.close();
+        await manager.close();
+        await gameServer.close();
+      }
+    });
+
+    it('non-indexer selection:update fallback preserves valid Game platforms without adding platforms to non-Game items', async () => {
+      const http = require('http');
+      const WebSocketServer = require('../../server/realtime/ws-server');
+
+      const httpServer = http.createServer();
+      await new Promise((resolve) => httpServer.listen(0, resolve));
+      const wsServer = new WebSocketServer(httpServer, null, null);
+      const port = httpServer.address().port;
+      const client = new CollectingClient(`ws://localhost:${port}`);
+
+      try {
+        await client.connect('customer');
+        await client.waitFor('hello:ack');
+        await client.waitFor('selection:state');
+
+        client.send({
+          type: 'selection:update',
+          payload: {
+            movies: [
+              { uid: '0001', id: '0001', title: 'Heat', type: 'Movie', platforms: ['PS4'] },
+              { uid: 'game:god of war', title: 'God of War', type: 'Game', platforms: ['PS5', 'PS4', 'PS4', 'PS6'] },
+              { uid: 'game:legacy', title: 'Legacy Game', type: 'Game', platforms: ['PS6'] }
+            ]
+          }
+        });
+
+        const state = await client.waitFor('selection:state');
+        const movie = state.payload.movies.find(m => m.uid === '0001');
+        const validGame = state.payload.movies.find(m => m.uid === 'game:god of war');
+        const invalidOnlyGame = state.payload.movies.find(m => m.uid === 'game:legacy');
+
+        assert.equal('platforms' in movie, false, 'non-Game fallback item must not receive platforms');
+        assert.deepEqual(validGame.platforms, ['PS4', 'PS5'], 'fallback deduplicates, sorts, and whitelists Game platforms');
+        assert.equal('platforms' in invalidOnlyGame, false, 'Game with no valid platforms must not receive empty platforms property');
+      } finally {
+        await client.close();
+        wsServer.close();
+        await new Promise((resolve) => httpServer.close(resolve));
+      }
+    });
+  });
 });

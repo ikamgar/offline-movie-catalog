@@ -142,6 +142,15 @@
   --color-genre-documentary: #6366f1;
   --color-genre-default: #6b7280;
 
+  /* ---- Semantic Surface & Navigation Tokens (Phase 2) ---- */
+  --color-surface-header: var(--color-bg-secondary);
+  --color-surface-drawer: var(--color-bg-secondary);
+  --color-surface-hover: var(--color-bg-tertiary);
+  --color-surface-banner: rgba(74, 109, 230, 0.1);
+  --color-surface-nav-active: linear-gradient(135deg, rgba(91, 127, 255, 0.16), rgba(91, 127, 255, 0.08));
+  --color-border-nav-active: rgba(91, 127, 255, 0.28);
+  --color-focus-ring: rgba(91, 127, 255, 0.2);
+
   --color-poster-bg: #1a1a24;
   --poster-placeholder-color: #353548;
 
@@ -210,6 +219,15 @@
   --color-accent-danger: #dc2626;
   --color-accent-info: #0284c7;
 
+  /* ---- Semantic Surface & Navigation Tokens (Phase 2) ---- */
+  --color-surface-header: var(--color-bg-secondary);
+  --color-surface-drawer: var(--color-bg-secondary);
+  --color-surface-hover: var(--color-bg-tertiary);
+  --color-surface-banner: rgba(74, 109, 230, 0.08);
+  --color-surface-nav-active: linear-gradient(135deg, rgba(74, 109, 230, 0.14), rgba(74, 109, 230, 0.06));
+  --color-border-nav-active: rgba(74, 109, 230, 0.3);
+  --color-focus-ring: rgba(74, 109, 230, 0.22);
+
   --color-poster-bg: #e4e4e7;
   --poster-placeholder-color: #a1a1aa;
 
@@ -271,6 +289,15 @@
   --color-accent-primary-active: #005c88;
   --color-text-accent: #00d4ff;
 
+  /* ---- Semantic Surface & Navigation Tokens (Phase 2) ---- */
+  --color-surface-header: var(--color-bg-secondary);
+  --color-surface-drawer: var(--color-bg-secondary);
+  --color-surface-hover: var(--color-bg-tertiary);
+  --color-surface-banner: rgba(0, 212, 255, 0.1);
+  --color-surface-nav-active: linear-gradient(135deg, rgba(0, 212, 255, 0.16), rgba(0, 212, 255, 0.08));
+  --color-border-nav-active: rgba(0, 212, 255, 0.28);
+  --color-focus-ring: rgba(0, 212, 255, 0.22);
+
   --gradient-accent: linear-gradient(135deg, #007d9e 0%, #7c3aed 100%);
   --gradient-card: linear-gradient(180deg, transparent 0%, rgba(10, 10, 18, 0.85) 100%);
   --gradient-hero: linear-gradient(135deg, #0a0a12 0%, #0f0f2a 50%, #1a0a2e 100%);
@@ -302,6 +329,15 @@
   --color-accent-primary-hover: #005f8c;
   --color-accent-primary-active: #005c88;
   --color-text-accent: #006b99;
+
+  /* ---- Semantic Surface & Navigation Tokens (Phase 2) ---- */
+  --color-surface-header: var(--color-bg-secondary);
+  --color-surface-drawer: var(--color-bg-secondary);
+  --color-surface-hover: var(--color-bg-tertiary);
+  --color-surface-banner: rgba(0, 111, 159, 0.08);
+  --color-surface-nav-active: linear-gradient(135deg, rgba(0, 111, 159, 0.14), rgba(0, 111, 159, 0.06));
+  --color-border-nav-active: rgba(0, 111, 159, 0.3);
+  --color-focus-ring: rgba(0, 111, 159, 0.22);
 
   --gradient-accent: linear-gradient(135deg, #006f9f 0%, #7c3aed 100%);
   --gradient-hero: linear-gradient(135deg, #f0f2f8 0%, #e0e4f0 50%, #d0d8e8 100%);

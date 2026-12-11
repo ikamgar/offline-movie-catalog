@@ -73,6 +73,8 @@ class GenreSidebar extends HTMLElement {
     }
 
     const isGames = mediaMode === 'games';
+    const activeEl = document.activeElement;
+    const hadFocusInList = Boolean(activeEl && this.contains(activeEl) && activeEl.closest('#genreList'));
 
     this.innerHTML = html`
       <div class="genre-sidebar-header">
@@ -93,33 +95,53 @@ class GenreSidebar extends HTMLElement {
       </div>
     `;
 
-    this.querySelector('#genreList').addEventListener('click', (e) => {
-      const item = e.target.closest('.genre-item');
+    const genreList = this.querySelector('#genreList');
+    const activateItem = (item, isCloseClick = false) => {
       if (!item) return;
-
-      if (e.target.closest('.genre-item-close')) {
+      if (isCloseClick) {
         store.clearCategory();
         return;
       }
-
       const category = item.dataset.category || null;
       if (category) {
         store.selectCategory(category);
       } else {
         store.clearCategory();
       }
+    };
+
+    genreList.addEventListener('click', (e) => {
+      const item = e.target.closest('.genre-item');
+      if (!item) return;
+      activateItem(item, Boolean(e.target.closest('.genre-item-close')));
     });
+
+    genreList.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const item = e.target.closest('.genre-item');
+      if (!item) return;
+      e.preventDefault();
+      activateItem(item, false);
+    });
+
+    if (hadFocusInList && (window.innerWidth > 900 || this.classList.contains('open'))) {
+      const targetCat = selectedCategory || '';
+      const nextFocus = Array.from(genreList.querySelectorAll('.genre-item'))
+        .find((el) => (el.dataset.category || '') === targetCat);
+      if (nextFocus) nextFocus.focus();
+    }
   }
 
   _renderAllCategories(genres, genreCounts, typeCounts, totalMovies, selectedCategory) {
-    const closeBtn = html`<button class="genre-item-close" title="پاک کردن فیلتر" aria-label="پاک کردن فیلتر">
+    const closeBtn = html`<span class="genre-item-close" title="پاک کردن فیلتر" aria-hidden="true">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
         <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
       </svg>
-    </button>`;
+    </span>`;
 
+    const allActive = !selectedCategory;
     return html`
-      <div class="genre-item${!selectedCategory ? ' active' : ''}" data-category="" tabindex="0">
+      <div class="genre-item${allActive ? ' active' : ''}" data-category="" role="button" tabindex="0" aria-pressed="${allActive ? 'true' : 'false'}">
         <span class="genre-item-color" style="background: var(--color-accent-primary)"></span>
         <span class="genre-item-name">همه فیلم‌ها</span>
         <span class="genre-item-count">${totalMovies}</span>
@@ -127,7 +149,7 @@ class GenreSidebar extends HTMLElement {
       ${raw(MEDIA_TYPE_CATEGORIES.map(t => {
         const isActive = selectedCategory === t.value;
         return html`
-        <div class="genre-item${isActive ? ' active' : ''}" data-category="${t.value}" tabindex="0">
+        <div class="genre-item${isActive ? ' active' : ''}" data-category="${t.value}" role="button" tabindex="0" aria-pressed="${isActive ? 'true' : 'false'}">
           <span class="genre-item-color" style="background: ${t.color}"></span>
           <span class="genre-item-name">${t.icon} ${t.label}</span>
           <span class="genre-item-count">${typeCounts[t.value] || 0}</span>
@@ -138,7 +160,7 @@ class GenreSidebar extends HTMLElement {
       ${raw(genres.map(g => {
         const isActive = selectedCategory === g;
         return html`
-        <div class="genre-item${isActive ? ' active' : ''}" data-category="${g}" tabindex="0">
+        <div class="genre-item${isActive ? ' active' : ''}" data-category="${g}" role="button" tabindex="0" aria-pressed="${isActive ? 'true' : 'false'}">
           <span class="genre-item-color" style="background: ${getGenreColor(g)}"></span>
           <span class="genre-item-name">${g}</span>
           <span class="genre-item-count">${genreCounts[g] || 0}</span>
@@ -149,14 +171,15 @@ class GenreSidebar extends HTMLElement {
   }
 
   _renderGameCategories(platforms, platformCounts, totalGames, selectedCategory) {
-    const closeBtn = html`<button class="genre-item-close" title="پاک کردن فیلتر" aria-label="پاک کردن فیلتر">
+    const closeBtn = html`<span class="genre-item-close" title="پاک کردن فیلتر" aria-hidden="true">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
         <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
       </svg>
-    </button>`;
+    </span>`;
 
+    const allActive = !selectedCategory;
     return html`
-      <div class="genre-item${!selectedCategory ? ' active' : ''}" data-category="" tabindex="0">
+      <div class="genre-item${allActive ? ' active' : ''}" data-category="" role="button" tabindex="0" aria-pressed="${allActive ? 'true' : 'false'}">
         <span class="genre-item-color" style="background: #00d4ff"></span>
         <span class="genre-item-name">🎮 همه بازی‌ها</span>
         <span class="genre-item-count">${totalGames}</span>
@@ -164,7 +187,7 @@ class GenreSidebar extends HTMLElement {
       ${raw(platforms.map(t => {
         const isActive = selectedCategory === t.value;
         return html`
-        <div class="genre-item${isActive ? ' active' : ''}" data-category="${t.value}" tabindex="0">
+        <div class="genre-item${isActive ? ' active' : ''}" data-category="${t.value}" role="button" tabindex="0" aria-pressed="${isActive ? 'true' : 'false'}">
           <span class="genre-item-color" style="background: ${t.color}"></span>
           <span class="genre-item-name">${t.icon} ${t.label}</span>
           <span class="genre-item-count">${platformCounts[t.value] || 0}</span>

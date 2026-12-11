@@ -63,6 +63,15 @@ class Store {
     this._notifyScheduled = false;
     this._batchPrev = null;
     this._lastBootId = null;
+    this._moviesLoaded = false;
+    this._gamesLoaded = false;
+    this._gamesFetchPromise = null;
+    this._gamesRetryTimer = null;
+    this._gamesRetryCount = 0;
+    this._maxGamesRetries = 3;
+    this._gamesRetryDelayMs = 250;
+    this._pendingSelectionSync = false;
+    this._knownSelectedByUid = new Map();
   }
 
   get state() {
@@ -210,12 +219,26 @@ class Store {
         return a.localeCompare(b, 'fa');
       });
 
+      // If persisted selections include any game:* UID and games haven't been loaded yet,
+      // kick off fetchGames() so game selections resolve without blocking movie rendering.
+      let gamesPromise = null;
+      if (!this._gamesLoaded && this._hasPersistedGameUids()) {
+        if (!this._gamesFetchPromise && !this._gamesRetryTimer) {
+          this._gamesRetryCount = 0;
+        }
+        gamesPromise = this.fetchGames();
+      }
+
       // Resolve selection against freshly loaded movies (temp-swap so getSelectedMovies sees them)
       const prevMovies = this._state.movies;
+      const prevMoviesLoaded = this._moviesLoaded;
       this._state.movies = movies;
+      this._moviesLoaded = true;
       const selectedMovies = this.getSelectedMovies();
       this._state.movies = prevMovies;
+      this._moviesLoaded = prevMoviesLoaded;
 
+      this._moviesLoaded = true;
       this._set({
         movies,
         selectedMovies,
@@ -226,8 +249,18 @@ class Store {
         scanning
       });
 
+      if (this._hasUnresolvedGameUids()) {
+        this._pendingSelectionSync = true;
+      } else if (this._pendingSelectionSync) {
+        this._pendingSelectionSync = false;
+        syncClient.send(selectedMovies);
+      }
+
       this._movieSearchIndex = buildSearchIndex(movies);
       this._applyFilters();
+      if (gamesPromise) {
+        await gamesPromise;
+      }
       // G6 — keep polling until the reconcile finishes (a dropped WS must
       // not strand the header indicator)
       if (scanning) this._scheduleScanPoll();
@@ -335,25 +368,50 @@ class Store {
         const bootId = syncClient.bootId;
         const bootChanged = this._lastBootId != null && bootId != null && bootId !== this._lastBootId;
         const serverEmpty = serverMovies.length === 0;
+        const serverUninitialised = state.updatedAt == null && serverEmpty;
         const localNonEmpty = this._selectedUids.size > 0;
 
-        // C7: server restarted (new bootId) and lost selection — re-send local (I9 keeps server authoritative otherwise)
-        if (bootChanged && serverEmpty && localNonEmpty) {
-          this._lastBootId = bootId;
-          syncClient.send(this.getSelectedMovies());
-          this._set({ selectedMovies: this.getSelectedMovies() });
+        // C7: server restarted (new bootId) or uninitialized on cold start — re-send local (I9 keeps server authoritative otherwise)
+        if ((bootChanged || serverUninitialised) && serverEmpty && localNonEmpty) {
+          if (bootId != null) this._lastBootId = bootId;
+          if (this._moviesLoaded && !this._hasUnresolvedGameUids()) {
+            const resolved = this.getSelectedMovies();
+            syncClient.send(resolved);
+            this._set({ selectedMovies: resolved });
+          } else {
+            this._pendingSelectionSync = true;
+            if (!this._gamesLoaded && this._hasPersistedGameUids() && !this._gamesFetchPromise && !this._gamesRetryTimer) {
+              this._gamesRetryCount = 0;
+              this.fetchGames();
+            }
+          }
           return;
         }
 
         if (bootId != null) this._lastBootId = bootId;
 
+        for (const m of serverMovies) {
+          if (m && m.uid != null) {
+            this._knownSelectedByUid.set(m.uid, m);
+          }
+        }
+
         const serverUids = new Set(serverMovies.map(m => m.uid).filter(uid => uid != null));
+        if (this._pendingSelectionSync) {
+          for (const uid of this._selectedUids) {
+            serverUids.add(uid);
+          }
+        }
         this._selectedUids = serverUids;
-        this._state.selectedMovies = serverMovies;
+        const resolved = this._moviesLoaded ? this.getSelectedMovies() : serverMovies;
         this._set({
-          selectedMovies: serverMovies
+          selectedMovies: resolved
         });
         this._savePreference('selectedMovies', Array.from(this._selectedUids));
+        if (!this._gamesLoaded && this._hasPersistedGameUids() && !this._gamesFetchPromise && !this._gamesRetryTimer) {
+          this._gamesRetryCount = 0;
+          this.fetchGames();
+        }
       }
     });
 
@@ -787,32 +845,86 @@ class Store {
 
     // Fetch games on first switch to games mode
     if (mode === 'games' && this._state.games.length === 0) {
+      if (!this._gamesFetchPromise) {
+        this._gamesRetryCount = 0;
+      }
       await this.fetchGames();
     }
 
     this._applyFilters();
   }
 
+  _clearGamesRetry() {
+    if (this._gamesRetryTimer) {
+      clearTimeout(this._gamesRetryTimer);
+      this._gamesRetryTimer = null;
+    }
+  }
+
+  _scheduleGamesRetry() {
+    if (this._gamesLoaded || !this._hasUnresolvedGameUids()) return;
+    if (this._gamesRetryTimer || this._gamesFetchPromise) return;
+    if (this._gamesRetryCount >= this._maxGamesRetries) return;
+
+    this._gamesRetryCount += 1;
+    const delay = this._gamesRetryDelayMs * Math.pow(2, this._gamesRetryCount - 1);
+    this._gamesRetryTimer = setTimeout(() => {
+      this._gamesRetryTimer = null;
+      if (!this._gamesLoaded && this._hasUnresolvedGameUids()) {
+        this.fetchGames();
+      }
+    }, delay);
+  }
+
   /**
    * Fetch games from the backend API.
    */
-  async fetchGames() {
-    try {
-      const resp = await fetch('/api/games');
-      if (!resp.ok) throw new Error('Failed to fetch games');
-      const data = await resp.json();
-      const games = Array.isArray(data.games) ? data.games : [];
-      this._set({ games, totalGames: games.length });
-      // Rebuild game search index (P5a)
-      this._gameSearchIndex = buildSearchIndex(games);
-      // The grid renders from the filtered list — rebuild it so a game
-      // create/delete/restore shows up without a mode switch (P6c E4)
-      this._applyFilters();
-    } catch (err) {
-      console.warn('Failed to fetch games:', err);
-      this._set({ games: [], totalGames: 0 });
-      this._applyFilters();
-    }
+  fetchGames() {
+    if (this._gamesFetchPromise) return this._gamesFetchPromise;
+    this._clearGamesRetry();
+    this._gamesFetchPromise = (async () => {
+      let shouldRetry = false;
+      try {
+        const resp = await fetch('/api/games');
+        if (!resp.ok) throw new Error('Failed to fetch games');
+        const data = await resp.json();
+        const games = Array.isArray(data.games) ? data.games : [];
+        const prevGames = this._state.games;
+        const prevGamesLoaded = this._gamesLoaded;
+        this._state.games = games;
+        this._gamesLoaded = true;
+        const selectedMovies = this.getSelectedMovies();
+        this._state.games = prevGames;
+        this._gamesLoaded = prevGamesLoaded;
+
+        this._gamesLoaded = true;
+        this._gamesRetryCount = 0;
+        this._set({ games, totalGames: games.length, selectedMovies });
+        // Rebuild game search index (P5a)
+        this._gameSearchIndex = buildSearchIndex(games);
+        // The grid renders from the filtered list — rebuild it so a game
+        // create/delete/restore shows up without a mode switch (P6c E4)
+        this._applyFilters();
+        if (this._pendingSelectionSync && this._moviesLoaded) {
+          this._pendingSelectionSync = false;
+          syncClient.send(selectedMovies);
+        }
+      } catch (err) {
+        console.warn('Failed to fetch games:', err);
+        this._set({ games: [], totalGames: 0 });
+        this._applyFilters();
+        if (this._hasUnresolvedGameUids()) {
+          this._pendingSelectionSync = true;
+          shouldRetry = true;
+        }
+      } finally {
+        this._gamesFetchPromise = null;
+        if (shouldRetry) {
+          this._scheduleGamesRetry();
+        }
+      }
+    })();
+    return this._gamesFetchPromise;
   }
 
   /**
@@ -951,8 +1063,29 @@ class Store {
    */
   clearSelection() {
     this._selectedUids.clear();
+    this._knownSelectedByUid.clear();
+    this._pendingSelectionSync = false;
+    this._clearGamesRetry();
+    this._gamesRetryCount = 0;
     this._syncSelectedMovies();
     localStorage.removeItem('mc_selectedMovies');
+  }
+
+  _hasPersistedGameUids() {
+    for (const uid of this._selectedUids) {
+      if (String(uid).startsWith('game:')) return true;
+    }
+    return false;
+  }
+
+  _hasUnresolvedGameUids() {
+    if (this._gamesLoaded) return false;
+    for (const uid of this._selectedUids) {
+      if (String(uid).startsWith('game:') && !this._knownSelectedByUid.has(uid)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -961,7 +1094,16 @@ class Store {
    */
   getSelectedMovies() {
     // Build lookup from both movies and games
-    const movieMap = new Map(this._state.movies.map(m => [m.uid, m]));
+    const movieMap = new Map();
+    for (const [uid, item] of this._knownSelectedByUid) {
+      const isGameUid = String(uid).startsWith('game:');
+      if ((isGameUid && !this._gamesLoaded) || (!isGameUid && !this._moviesLoaded)) {
+        movieMap.set(uid, item);
+      }
+    }
+    for (const m of this._state.movies) {
+      movieMap.set(m.uid, m);
+    }
     for (const g of this._state.games) {
       movieMap.set(g.uid, g);
     }
@@ -972,9 +1114,26 @@ class Store {
 
   _syncSelectedMovies() {
     const selected = this.getSelectedMovies();
+    for (const item of selected) {
+      if (item && item.uid != null) {
+        this._knownSelectedByUid.set(item.uid, item);
+      }
+    }
     this._set({ selectedMovies: selected });
     this._savePreference('selectedMovies', Array.from(this._selectedUids));
 
+    if (!this._moviesLoaded || this._hasUnresolvedGameUids()) {
+      this._pendingSelectionSync = true;
+      if (!this._gamesLoaded && this._hasPersistedGameUids() && !this._gamesFetchPromise && !this._gamesRetryTimer) {
+        this._gamesRetryCount = 0;
+        this.fetchGames();
+      }
+      return;
+    }
+
+    this._pendingSelectionSync = false;
+    this._clearGamesRetry();
+    this._gamesRetryCount = 0;
     // Mirror selection to server via WebSocket
     syncClient.send(selected);
   }
@@ -1160,4 +1319,4 @@ function showToast(message, type = 'info', options = {}) {
 }
 
 const store = new Store();
-export { store, showToast };
+export { Store, store, showToast };

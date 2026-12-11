@@ -8,10 +8,15 @@
    TABLET BREAKPOINT (768px - 900px)
    ============================================ */
 @media (max-width: 900px) {
+  :root {
+    --header-height: 56px;
+  }
+
   /* Header optimizations */
   .app-header {
     padding: 0 var(--space-3);
-    height: 56px;
+    height: var(--header-height);
+    gap: var(--space-2);
   }
 
   .app-logo-icon {
@@ -22,28 +27,57 @@
 
   .header-search {
     max-width: 300px;
+    min-width: 0;
+    flex: 1;
   }
 
   .header-actions {
     gap: var(--space-1);
   }
 
-  /* Admin panel on tablet */
-  admin-panel {
-    width: 280px;
+  /* Admin panel drawer on tablet & mobile — canonical rule set (P5-S8-01 / P5-S8-08) */
+  admin-panel,
+  admin-panel.collapsed {
+    position: fixed;
+    inset-inline-start: 0;
+    top: var(--header-height);
+    bottom: var(--footer-height);
+    height: auto;
+    z-index: var(--z-overlay);
+    width: 320px;
     min-width: 280px;
+    max-width: 88vw;
+    border-inline-end: 1px solid var(--color-border-primary);
+    box-shadow: var(--shadow-xl);
+    overflow: hidden;
+    transform: translateX(100%);
+    transition: transform var(--transition-base);
   }
 
-  /* Selection sidebar on tablet */
-  selection-sidebar {
-    width: 280px;
+  admin-panel.open:not(.hidden),
+  admin-panel.collapsed.open:not(.hidden) {
+    transform: none;
+    overflow: visible;
+  }
+
+  admin-panel:not(.open) .order-detail-overlay,
+  admin-panel:not(.open) .change-password-overlay {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  /* Selection sidebar drawer on tablet */
+  selection-sidebar,
+  selection-sidebar.collapsed {
+    width: 300px;
     min-width: 280px;
     max-width: 85vw;
   }
 
-  /* Genre sidebar on tablet */
+  /* Genre sidebar drawer on tablet */
   genre-sidebar {
-    width: 240px;
+    width: 260px;
+    max-width: 85vw;
   }
 }
 
@@ -51,14 +85,20 @@
    MOBILE BREAKPOINT (max 600px)
    ============================================ */
 @media (max-width: 600px) {
+  :root {
+    --header-height: 52px;
+  }
+
   /* ---- Header Mobile ---- */
   .app-header {
     padding: 0 var(--space-2);
-    height: 52px;
+    height: var(--header-height);
+    gap: var(--space-1);
   }
 
   .app-logo {
     gap: var(--space-1);
+    flex-shrink: 0;
   }
 
   .app-logo-icon {
@@ -70,7 +110,9 @@
 
   .header-search {
     max-width: none;
-    padding: 0 var(--space-1);
+    min-width: 0;
+    flex: 1;
+    padding: 0 2px;
   }
 
   .search-input {
@@ -170,9 +212,57 @@
     right: 3px;
   }
 
-  /* ---- App Body Mobile ---- */
+  /* ---- Admin Header Mobile (P5-S8-02: Admin-only 2-row compact layout, leaves Customer mode unchanged) ---- */
+  app-root:has(#adminPanel:not(.hidden)) {
+    --header-height: 92px;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) {
+    flex-wrap: wrap;
+    height: var(--header-height);
+    min-height: var(--header-height);
+    padding: var(--space-1) var(--space-2);
+    row-gap: var(--space-1);
+    column-gap: var(--space-1);
+    align-content: center;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) .header-right {
+    margin-inline-start: auto;
+    gap: var(--space-1);
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) .header-actions {
+    gap: 3px;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) #shortcutsBtn {
+    display: none;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) .btn-icon {
+    width: 36px;
+    height: 36px;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) #loginBtn {
+    min-width: 36px;
+    height: 36px;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) .header-search {
+    order: 10;
+    flex: 1 0 100%;
+    width: 100%;
+    max-width: none;
+    padding: 0;
+  }
+
+  /* ---- App Body Mobile (P5-S8-08: flex sizing respects dynamic viewport toolbars & 2-row Admin header) ---- */
   .app-body {
-    height: calc(100vh - 52px);
+    flex: 1;
+    min-height: 0;
+    height: auto;
   }
 
   /* ---- Main Content Mobile ---- */
@@ -184,10 +274,19 @@
   .category-banner {
     padding: var(--space-2) var(--space-3);
     width: 100%;
+    gap: var(--space-2);
   }
 
   .category-banner-name {
-    font-size: var(--font-size-lg);
+    font-size: var(--font-size-base);
+  }
+
+  .view-mode-btn-label {
+    display: none;
+  }
+
+  .view-mode-btn {
+    padding: var(--space-1) var(--space-2);
   }
 
   /* ---- Movie Grid Mobile ---- */
@@ -199,6 +298,10 @@
   .movie-grid {
     grid-template-columns: repeat(2, 1fr);
     gap: var(--space-3);
+  }
+
+  .movie-grid.list-view {
+    grid-template-columns: 1fr;
   }
 
   /* ---- Movie Card Mobile ---- */
@@ -213,13 +316,45 @@
     padding: var(--space-2);
   }
 
-  .movie-card-select-btn {
+  .movie-card-select-btn,
+  .movie-card-edit-btn {
     transform: translateY(0);
     opacity: 1;
     padding: var(--space-2) var(--space-3);
     font-size: var(--font-size-xs);
     border-radius: var(--radius-sm);
     min-height: 36px;
+  }
+
+  .movie-grid.list-view .movie-card {
+    min-height: 100px;
+  }
+
+  .movie-grid.list-view .movie-card-poster-wrapper,
+  .movie-grid.list-view .movie-card.game-card .movie-card-poster-wrapper,
+  .movie-grid.list-view .movie-card-poster,
+  .movie-grid.list-view .movie-card-poster-placeholder {
+    width: 70px;
+    min-width: 70px;
+    min-height: 100px;
+  }
+
+  .movie-grid.list-view .movie-card-info {
+    padding: var(--space-2) var(--space-3);
+    padding-inline-end: 104px;
+  }
+
+  .movie-grid.list-view .movie-card-overlay {
+    background: none;
+    padding: 0;
+    inset-inline-start: auto;
+    inset-inline-end: var(--space-3);
+  }
+
+  .movie-grid.list-view .movie-card-select-btn,
+  .movie-grid.list-view .movie-card-edit-btn {
+    min-width: 78px;
+    padding: var(--space-1) var(--space-2);
   }
 
   /* Disable hover transform on touch devices */
@@ -254,8 +389,8 @@
   }
 
   .movie-card-id-large {
-    font-size: 1.2rem;
-    padding: var(--space-1) 0;
+    font-size: var(--font-size-xs);
+    padding: 1px var(--space-2);
   }
 
   .movie-card-genre-tag {
@@ -264,10 +399,12 @@
   }
 
   /* ---- Selection Sidebar Mobile ---- */
-  selection-sidebar {
+  selection-sidebar,
+  selection-sidebar.collapsed {
     width: 85vw;
+    min-width: 0;
     max-width: 300px;
-    transform: translateX(-100%);
+    transform: translateX(100%);
     transition: transform 0.3s ease;
   }
 
@@ -314,34 +451,33 @@
     padding: 4px;
   }
 
-  /* ---- Admin Panel Mobile ---- */
-  admin-panel {
-    width: 100%;
+  /* ---- Admin Panel Mobile (delta overrides over <=900px canonical drawer) ---- */
+  admin-panel,
+  admin-panel.collapsed {
+    width: 88vw;
+    max-width: 340px;
     min-width: 0;
-    position: fixed;
-    left: 0;
-    top: 52px;
-    bottom: 0;
-    z-index: var(--z-overlay);
-    border: none;
-    transform: translateX(-100%);
-    transition: transform 0.3s ease;
-  }
-
-  admin-panel:not(.hidden) {
-    transform: translateX(0);
   }
 
   .admin-panel-header {
     padding: var(--space-3);
   }
 
+  .admin-panel-close {
+    width: 38px;
+    height: 38px;
+  }
+
   .admin-panel-title {
     font-size: var(--font-size-sm);
   }
 
+  .admin-section-header {
+    padding: var(--space-3) var(--space-3) var(--space-1);
+  }
+
   .admin-panel-stats {
-    padding: var(--space-3);
+    padding: var(--space-2) var(--space-3);
   }
 
   .admin-panel-actions {
@@ -350,15 +486,73 @@
   }
 
   .admin-panel-actions .btn {
+    flex: none;
     width: 100%;
+    min-height: 40px;
+    height: auto;
     justify-content: center;
+  }
+
+  .admin-panel-add-movie .btn-full {
+    min-height: 40px;
+    height: auto;
+  }
+
+  .order-filter-select,
+  .order-filter-date {
+    min-height: 38px;
+    height: 38px;
+  }
+
+  .order-card-actions .btn {
+    min-height: 36px;
+    height: auto;
+    padding: var(--space-1) var(--space-3);
+  }
+
+  .admin-trash-item .btn {
+    min-height: 36px;
+  }
+
+  /* ---- Admin Modals Mobile (P5-S8-07) ---- */
+  .edit-modal-backdrop,
+  .order-detail-overlay,
+  diagnostics-modal .modal-backdrop {
+    padding: var(--space-3);
+  }
+
+  .edit-modal-header,
+  .edit-modal-body,
+  diagnostics-modal .modal-header,
+  diagnostics-modal .modal-body {
+    padding: var(--space-4);
+  }
+
+  .order-detail-header,
+  .order-detail-meta,
+  .order-detail-section {
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .change-password-dialog {
+    width: min(340px, calc(100vw - var(--space-6)));
+    padding: var(--space-4);
+  }
+
+  .edit-form-actions,
+  .order-detail-actions {
+    flex-wrap: wrap;
+  }
+
+  .order-detail-actions .btn {
+    min-height: 36px;
   }
 
   /* ---- Genre Sidebar Mobile ---- */
   genre-sidebar {
     width: 85vw;
     max-width: 300px;
-    transform: translateX(100%);
+    transform: translateX(-100%);
     transition: transform 0.3s ease;
   }
 
@@ -405,13 +599,23 @@
   }
 
   .movie-detail {
+    flex-direction: column;
     max-height: 90vh;
     border-radius: var(--radius-xl) var(--radius-xl) 0 0;
     max-width: none;
   }
 
+  .movie-detail-poster-col {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    max-height: 240px;
+  }
+
   .movie-detail-poster {
-    height: 250px;
+    height: 240px;
+    aspect-ratio: auto;
+    object-fit: contain;
   }
 
   .movie-detail-body {
@@ -474,6 +678,16 @@
 }
 
 /* ============================================
+   NARROW MOBILE FORMS (max 480px)
+   ============================================ */
+@media (max-width: 480px) {
+  .edit-form-row {
+    grid-template-columns: 1fr;
+    gap: var(--space-3);
+  }
+}
+
+/* ============================================
    VERY SMALL SCREENS (max 360px)
    ============================================ */
 @media (max-width: 360px) {
@@ -497,9 +711,46 @@
     height: 14px;
   }
 
+  /* Compact Admin header row-1 fit at 320px–360px (P5-S8-02) */
+  .app-header:has(#adminPanelBtn:not(.hidden)) {
+    padding: var(--space-1);
+    column-gap: 2px;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) .header-right {
+    gap: 2px;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) .media-mode-btn {
+    padding: 2px 4px;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) .media-mode-icon {
+    font-size: var(--font-size-sm);
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) .header-actions {
+    gap: 2px;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) .btn-icon {
+    width: 32px;
+    height: 36px;
+  }
+
+  .app-header:has(#adminPanelBtn:not(.hidden)) #loginBtn {
+    min-width: 32px;
+    height: 36px;
+    padding: var(--space-1) 5px;
+  }
+
   .movie-grid {
     grid-template-columns: repeat(2, 1fr);
     gap: var(--space-2);
+  }
+
+  .movie-grid.list-view {
+    grid-template-columns: 1fr;
   }
 
   .movie-grid-container {
@@ -516,8 +767,8 @@
   }
 
   .movie-card-id-large {
-    font-size: 1rem;
-    padding: var(--space-1) 0;
+    font-size: var(--font-size-xs);
+    padding: 1px var(--space-2);
   }
 
   .app-footer-content {
@@ -530,8 +781,12 @@
    LANDSCAPE MOBILE ORIENTATION
    ============================================ */
 @media (max-height: 500px) and (orientation: landscape) {
+  :root {
+    --header-height: 44px;
+  }
+
   .app-header {
-    height: 44px;
+    height: var(--header-height);
   }
 
   .movie-detail-poster {
@@ -559,7 +814,8 @@
     opacity: 1;
   }
 
-  .movie-card-select-btn {
+  .movie-card-select-btn,
+  .movie-card-edit-btn {
     transform: translateY(0);
     opacity: 1;
   }
@@ -568,6 +824,21 @@
   .btn-icon {
     min-width: 44px;
     min-height: 44px;
+  }
+
+  /* Keep narrow mobile Admin header within viewport width on coarse-pointer phones (P5-S8-02) */
+  @media (max-width: 600px) {
+    .app-header:has(#adminPanelBtn:not(.hidden)) .btn-icon {
+      min-width: 36px;
+      min-height: 36px;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .app-header:has(#adminPanelBtn:not(.hidden)) .btn-icon {
+      min-width: 32px;
+      min-height: 36px;
+    }
   }
 
   .genre-item {

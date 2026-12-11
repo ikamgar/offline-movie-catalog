@@ -12,19 +12,33 @@ class LoginModal extends HTMLElement {
     this._isOpen = false;
     this._setupMode = false;
     this._releaseFocus = null;
+    this._focusTimer = null;
+    this._openSeq = 0;
   }
 
   connectedCallback() {
     this.render();
   }
 
+  disconnectedCallback() {
+    this._openSeq++;
+    if (this._focusTimer) {
+      clearTimeout(this._focusTimer);
+      this._focusTimer = null;
+    }
+    if (this._releaseFocus) {
+      this._releaseFocus({ restoreFocus: false });
+      this._releaseFocus = null;
+    }
+  }
+
   render() {
     this.innerHTML = `
-      <div class="modal-overlay" id="modalOverlay">
+      <div class="modal-overlay" id="loginModalOverlay">
         <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
           <div class="modal-header">
             <h3 id="loginTitle">ورود مدیر</h3>
-            <button class="btn-icon modal-close" id="closeBtn" title="بستن" aria-label="بستن">
+            <button type="button" class="btn-icon modal-close" id="loginCloseBtn" title="بستن" aria-label="بستن">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
               </svg>
@@ -44,7 +58,7 @@ class LoginModal extends HTMLElement {
               <input type="password" id="confirmPassword" name="confirmPassword" autocomplete="new-password" placeholder="••••••">
             </div>
             <div class="form-actions">
-              <button type="button" class="btn btn-ghost" id="cancelBtn">انصراف</button>
+              <button type="button" class="btn btn-ghost" id="loginCancelBtn">انصراف</button>
               <button type="submit" class="btn btn-primary" id="submitBtn">ورود</button>
             </div>
           </form>
@@ -56,9 +70,9 @@ class LoginModal extends HTMLElement {
   }
 
   _bindEvents() {
-    this.querySelector('#closeBtn').addEventListener('click', () => this.close());
-    this.querySelector('#cancelBtn').addEventListener('click', () => this.close());
-    this.querySelector('#modalOverlay').addEventListener('click', (e) => {
+    this.querySelector('#loginCloseBtn').addEventListener('click', () => this.close());
+    this.querySelector('#loginCancelBtn').addEventListener('click', () => this.close());
+    this.querySelector('#loginModalOverlay').addEventListener('click', (e) => {
       if (e.target === e.currentTarget) this.close();
     });
     this.querySelector('#loginForm').addEventListener('submit', (e) => {
@@ -71,11 +85,12 @@ class LoginModal extends HTMLElement {
     });
   }
 
-  async _checkSetupRequired() {
+  async _checkSetupRequired(seq) {
     try {
       const resp = await fetch('/api/auth/status');
       if (resp.ok) {
         const data = await resp.json();
+        if (!this._isOpen || seq !== this._openSeq) return;
         if (data.setupRequired) {
           this._enterSetupMode();
           return;
@@ -189,27 +204,40 @@ class LoginModal extends HTMLElement {
   }
 
   show() {
+    if (this._focusTimer) {
+      clearTimeout(this._focusTimer);
+      this._focusTimer = null;
+    }
+    const seq = ++this._openSeq;
     this._isOpen = true;
     this.classList.add('open');
     this.querySelector('#username').value = '';
     this.querySelector('#password').value = '';
     const confirmGroup = this.querySelector('#confirmGroup');
     if (confirmGroup) confirmGroup.querySelector('#confirmPassword').value = '';
-    this._checkSetupRequired();
-    setTimeout(() => {
+    this._checkSetupRequired(seq);
+    if (!this._releaseFocus) {
+      this._releaseFocus = trapFocus(this.querySelector('.modal-dialog'), {
+        onClose: () => this.close(),
+        fallbackFocus: () => document.getElementById('loginBtn')
+      });
+    }
+    this._focusTimer = setTimeout(() => {
+      this._focusTimer = null;
+      if (!this._isOpen || seq !== this._openSeq || !this.isConnected) return;
       const active = document.activeElement;
       const typing = active && this.contains(active)
         && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
-      if (!typing) this.querySelector('#username').focus();
+      if (!typing) this.querySelector('#username')?.focus();
     }, 100);
-    if (!this._releaseFocus) {
-      this._releaseFocus = trapFocus(this.querySelector('.modal-dialog'), {
-        onClose: () => this.close()
-      });
-    }
   }
 
   close() {
+    this._openSeq++;
+    if (this._focusTimer) {
+      clearTimeout(this._focusTimer);
+      this._focusTimer = null;
+    }
     this._isOpen = false;
     this.classList.remove('open');
     this._exitSetupMode();

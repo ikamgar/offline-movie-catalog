@@ -228,3 +228,249 @@ describe('D5 / FE-15 — Ctrl+B and shortcuts modal parity', { skip: skipIfNoBro
       `Ctrl+Shift+C must copy: ${JSON.stringify(clip)}`);
   });
 });
+
+// ─── P5-Step6 (P5-AUDIT-06) — Order Detail & Admin Poster DOM Integrity ─────
+
+describe('P5-Step6 (P5-AUDIT-06) — Order Detail & Admin Poster DOM Integrity', { skip: skipIfNoBrowser() }, () => {
+  let browser, context, stub, page;
+
+  before(async () => {
+    browser = await chromium.launch();
+    context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    stub = await startUIStub(movies, { games });
+    page = await context.newPage();
+    await page.goto(`http://localhost:${stub.port}/`);
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length >= 2);
+  });
+
+  after(async () => {
+    if (page) await page.close().catch(() => {});
+    if (context) await context.close().catch(() => {});
+    if (stub) await stub.close();
+    if (browser) await browser.close();
+  });
+
+  it('P5-S6-1: Order Detail has no duplicate poster IDs, hides broken posters independently, and does not accumulate error listeners on reopen', async () => {
+    // Spy on addEventListener for #orderDetailMovies and img elements to ensure _showOrder registers 0 new error listeners
+    await page.evaluate(() => {
+      window.__errorListenerAdds = 0;
+      const origAdd = window.EventTarget.prototype.addEventListener;
+      window.__origAddEventListener = origAdd;
+      window.EventTarget.prototype.addEventListener = function (type, listener, options) {
+        if (type === 'error' && this instanceof window.HTMLElement &&
+            (this.id === 'orderDetailMovies' || this.classList.contains('order-detail-movie-poster'))) {
+          window.__errorListenerAdds += 1;
+        }
+        return origAdd.call(this, type, listener, options);
+      };
+    });
+
+    try {
+      const orderWithMultiNoId = {
+        id: 'order-s6-1',
+        number: 11,
+        createdAt: new Date().toISOString(),
+        createdBy: 'admin',
+        movies: [
+          { uid: 'series:greys', id: null, title: "Grey's Anatomy", year: null, type: 'Series', poster: '/api/poster/missing' },
+          { uid: 'series:dark', id: '', title: 'Dark', year: null, type: 'Series', poster: '/api/poster/0001' },
+          { uid: 'game:ghost rider', title: 'Ghost Rider', type: 'Game', platforms: ['PS4', 'PS5'], poster: '/api/game-poster/missing' },
+          { uid: '0001', id: '0001', title: 'Heat', year: 1995, type: 'Movie', poster: '/api/poster/0001' }
+        ]
+      };
+
+      // Open Order Detail first time
+      await page.evaluate(async (ord) => {
+        const { store } = await import('/js/store.js');
+        store.viewOrder(ord);
+      }, orderWithMultiNoId);
+
+      await page.waitForFunction(() => {
+        const imgs = Array.from(document.querySelectorAll('#orderDetailMovies .order-detail-movie-poster'));
+        return imgs.length === 4 && imgs[0].style.display === 'none' && imgs[2].style.display === 'none';
+      }, null, { timeout: 5000 });
+
+      const firstOpen = await page.evaluate(() => {
+        const imgs = Array.from(document.querySelectorAll('#orderDetailMovies .order-detail-movie-poster'));
+        const ids = imgs.map(img => img.getAttribute('id')).filter(Boolean);
+        return {
+          posterCount: imgs.length,
+          posterIds: ids,
+          displays: imgs.map(img => img.style.display),
+          errorListenerAdds: window.__errorListenerAdds
+        };
+      });
+
+      assert.equal(firstOpen.posterCount, 4);
+      assert.deepEqual(firstOpen.posterIds, [], 'order-detail posters must not carry generated id attributes');
+      assert.equal(firstOpen.displays[0], 'none', 'first broken Series poster hidden');
+      assert.notEqual(firstOpen.displays[1], 'none', 'valid Series poster remains visible');
+      assert.equal(firstOpen.displays[2], 'none', 'second broken Game poster hidden independently');
+      assert.notEqual(firstOpen.displays[3], 'none', 'valid Movie poster remains visible');
+      assert.equal(firstOpen.errorListenerAdds, 0, '_showOrder must not attach per-open error listeners');
+
+      // Close and reopen twice -> delegated listener still hides broken posters without adding listeners
+      for (let i = 0; i < 2; i++) {
+        await page.evaluate(async () => {
+          const { store } = await import('/js/store.js');
+          store.clearSelectedOrder();
+        });
+        await page.evaluate(async ({ ord, index }) => {
+          const { store } = await import('/js/store.js');
+          store.viewOrder({ ...ord, number: 12 + index });
+        }, { ord: orderWithMultiNoId, index: i });
+        await page.waitForFunction(() => {
+          const imgs = Array.from(document.querySelectorAll('#orderDetailMovies .order-detail-movie-poster'));
+          return imgs.length === 4 && imgs[0].style.display === 'none' && imgs[2].style.display === 'none';
+        }, null, { timeout: 5000 });
+      }
+
+      const afterReopen = await page.evaluate(() => ({
+        errorListenerAdds: window.__errorListenerAdds,
+        duplicateIds: Array.from(document.querySelectorAll('#orderDetailMovies [id]')).map(e => e.id)
+      }));
+      assert.equal(afterReopen.errorListenerAdds, 0, 'reopening Order Detail must not accumulate error listeners');
+      assert.deepEqual(afterReopen.duplicateIds, [], 'no generated IDs inside #orderDetailMovies');
+    } finally {
+      await page.evaluate(() => {
+        if (window.__origAddEventListener) {
+          window.EventTarget.prototype.addEventListener = window.__origAddEventListener;
+          delete window.__origAddEventListener;
+        }
+        return import('/js/store.js').then(m => m.store.clearSelectedOrder());
+      });
+    }
+  });
+
+  it('P5-S6-2: Order Detail renders single, dual, and legacy Game platforms cleanly without affecting non-Games', async () => {
+    const orderMixed = {
+      id: 'order-s6-2',
+      number: 20,
+      createdAt: new Date().toISOString(),
+      createdBy: 'admin',
+      movies: [
+        { uid: '0001', id: '0001', title: 'Heat', year: 1995, type: 'Movie', poster: '/api/poster/0001', platforms: ['PS4'] },
+        { uid: 'series:greys', id: null, title: "Grey's Anatomy", year: null, type: 'Series', poster: '/api/poster/0001' },
+        { uid: 'game:ps4 only', title: 'God of War', type: 'Game', platforms: ['PS4'], poster: '/api/game-poster/gow' },
+        { uid: 'game:ps5 only', title: 'Elden Ring', type: 'Game', platforms: ['PS5'], poster: '/api/game-poster/er' },
+        { uid: 'game:dual', title: 'Ghost Rider', type: 'Game', platforms: ['PS5', 'PS4', 'PS6'], poster: '/api/game-poster/gr' },
+        { uid: 'game:legacy', title: 'Legacy Game', type: 'Game', poster: '/api/game-poster/lg' }
+      ]
+    };
+
+    await page.evaluate(async (ord) => {
+      const { store } = await import('/js/store.js');
+      store.viewOrder(ord);
+    }, orderMixed);
+
+    await page.waitForFunction(
+      () => document.querySelectorAll('#orderDetailMovies .order-detail-movie').length === 6,
+      null, { timeout: 5000 }
+    );
+
+    const rows = await page.evaluate(() => {
+      return Array.from(document.querySelectorAll('#orderDetailMovies .order-detail-movie')).map(row => ({
+        title: row.querySelector('.order-detail-movie-title')?.textContent?.trim(),
+        metaText: row.querySelector('.order-detail-movie-meta')?.textContent?.trim(),
+        idBadge: row.querySelector('.order-detail-movie-id')?.textContent?.trim() || null,
+        badges: Array.from(row.querySelectorAll('.platform-badge')).map(b => ({
+          text: b.textContent.trim(),
+          ps4: b.classList.contains('platform-badge--ps4'),
+          ps5: b.classList.contains('platform-badge--ps5')
+        }))
+      }));
+    });
+
+    assert.equal(rows.length, 6);
+    // Non-Game Movie: id badge present, zero platform badges
+    assert.equal(rows[0].idBadge, '#0001');
+    assert.deepEqual(rows[0].badges, []);
+    // Non-Game Series: no id badge, no undefined, zero platform badges
+    assert.equal(rows[1].idBadge, null);
+    assert.deepEqual(rows[1].badges, []);
+    assert.equal(/undefined|null/.test(rows[1].metaText), false);
+    // PS4-only Game
+    assert.equal(rows[2].idBadge, null);
+    assert.deepEqual(rows[2].badges, [{ text: 'PS4', ps4: true, ps5: false }]);
+    // PS5-only Game
+    assert.equal(rows[3].idBadge, null);
+    assert.deepEqual(rows[3].badges, [{ text: 'PS5', ps4: false, ps5: true }]);
+    // Dual-platform Game (sorted PS4 then PS5, invalid PS6 excluded)
+    assert.equal(rows[4].idBadge, null);
+    assert.deepEqual(rows[4].badges, [
+      { text: 'PS4', ps4: true, ps5: false },
+      { text: 'PS5', ps4: false, ps5: true }
+    ]);
+    // Legacy Game without platforms: safe fallback, no badges, no undefined
+    assert.equal(rows[5].idBadge, null);
+    assert.deepEqual(rows[5].badges, []);
+    assert.ok(rows[5].metaText.includes('Game'), `legacy game keeps type text: ${rows[5].metaText}`);
+    assert.equal(/undefined|null/.test(rows[5].metaText), false);
+
+    await page.evaluate(() => import('/js/store.js').then(m => m.store.clearSelectedOrder()));
+  });
+
+  it('P5-S6-3: Admin selection posters omit admin-poster-* IDs for UIDs with spaces/colons/apostrophes while preserving Step 5 incremental updates and broken-poster fallback', async () => {
+    const initialItems = [
+      { uid: 'game:ghost rider', title: 'Ghost Rider', type: 'Game', platforms: ['PS4'], poster: '/api/game-poster/ghost%20rider' },
+      { uid: "series:grey's anatomy", id: null, title: "Grey's Anatomy", year: null, type: 'Series', poster: '/api/poster/missing' }
+    ];
+
+    await page.evaluate(async (items) => {
+      const { store } = await import('/js/store.js');
+      store._set({ role: 'admin', isAdminConnected: true, adminSelectionUpdatedAt: Date.now(), adminSelection: items });
+    }, initialItems);
+
+    await page.waitForFunction(() => {
+      const rows = document.querySelectorAll('#adminSelectionList .admin-selection-item');
+      const brokenImg = rows[1]?.querySelector('.admin-selection-poster');
+      return rows.length === 2 && brokenImg && brokenImg.style.display === 'none';
+    }, null, { timeout: 5000 });
+
+    const beforePatch = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('#adminSelectionList .admin-selection-item'));
+      window.__s6GameRow = rows[0];
+      return {
+        uids: rows.map(r => r.dataset.uid),
+        posterIds: rows.map(r => r.querySelector('.admin-selection-poster')?.getAttribute('id')),
+        anyAdminPosterId: document.querySelectorAll('[id^="admin-poster-"]').length,
+        gameMeta: rows[0].querySelector('.admin-selection-meta')?.textContent?.trim(),
+        brokenDisplay: rows[1].querySelector('.admin-selection-poster')?.style.display
+      };
+    });
+
+    assert.deepEqual(beforePatch.uids, ['game:ghost rider', "series:grey's anatomy"]);
+    assert.deepEqual(beforePatch.posterIds, [null, null], 'admin posters must not carry generated id attributes');
+    assert.equal(beforePatch.anyAdminPosterId, 0, 'no admin-poster-* IDs in DOM');
+    assert.equal(beforePatch.gameMeta, 'PS4');
+    assert.equal(beforePatch.brokenDisplay, 'none', 'broken poster hides via delegated error listener');
+
+    // Incremental update: update game platforms without replacing row DOM node
+    const updatedItems = [
+      { ...initialItems[0], platforms: ['PS4', 'PS5'] },
+      initialItems[1]
+    ];
+    await page.evaluate(async (items) => {
+      const { store } = await import('/js/store.js');
+      store._set({ adminSelectionUpdatedAt: Date.now(), adminSelection: items });
+    }, updatedItems);
+
+    await page.waitForFunction(() => {
+      const row = document.querySelector('#adminSelectionList .admin-selection-item');
+      const meta = row?.querySelector('.admin-selection-meta')?.textContent || '';
+      return meta.includes('PS4') && meta.includes('PS5');
+    }, null, { timeout: 5000 });
+
+    const afterPatch = await page.evaluate(() => {
+      const row = document.querySelector('#adminSelectionList .admin-selection-item');
+      return {
+        sameNode: row === window.__s6GameRow,
+        meta: row?.querySelector('.admin-selection-meta')?.textContent?.trim(),
+        anyAdminPosterId: document.querySelectorAll('[id^="admin-poster-"]').length
+      };
+    });
+    assert.equal(afterPatch.sameNode, true, 'Step 5 keyed incremental patching preserves row DOM identity');
+    assert.equal(afterPatch.meta, 'PS4 • PS5');
+    assert.equal(afterPatch.anyAdminPosterId, 0);
+  });
+});

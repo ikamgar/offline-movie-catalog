@@ -142,13 +142,13 @@ class OrderPanel extends HTMLElement {
           </div>
         </div>
         <div class="order-card-actions">
-          <button class="btn btn-ghost btn-xs order-view-btn" data-order-id="${order.id}">
+          <button type="button" class="btn btn-ghost btn-xs order-view-btn" data-order-id="${order.id}">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
             </svg>
             مشاهده
           </button>
-          <button class="btn btn-danger btn-xs order-delete-btn" data-order-id="${order.id}" data-order-number="${order.number}">
+          <button type="button" class="btn btn-danger btn-xs order-delete-btn" data-order-id="${order.id}" data-order-number="${order.number}">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
             </svg>

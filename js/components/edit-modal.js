@@ -9,7 +9,63 @@ import { store, showToast } from '../store.js';
 import { api } from '../utils/api.js';
 import { html, raw } from '../utils/html.js';
 import { trapFocus } from '../utils/dialog.js';
+import { normalizeFa } from '../utils/text.js';
+import { generatePosterPlaceholder, idOrTitle } from '../utils/helpers.js';
 import { config } from '../config.js';
+import {
+  downscalePoster,
+  MAX_POSTER_BYTES,
+  MAX_BACKEND_POSTER_BYTES
+} from './add-modal.js';
+
+const WIN_RESERVED_GENRE = new Set([
+  'CON', 'PRN', 'AUX', 'NUL',
+  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9'
+]);
+
+const EDIT_TYPE_META = {
+  Movie: {
+    noun: 'فیلم',
+    modalTitle: 'ویرایش فیلم',
+    titlePlaceholder: 'عنوان فیلم',
+    posterLabel: 'پوستر فیلم',
+    plotPlaceholder: 'خلاصه‌ای از داستان فیلم...',
+    deleteLabel: 'حذف فیلم'
+  },
+  Animation: {
+    noun: 'انیمیشن',
+    modalTitle: 'ویرایش انیمیشن',
+    titlePlaceholder: 'عنوان انیمیشن',
+    posterLabel: 'پوستر انیمیشن',
+    plotPlaceholder: 'خلاصه‌ای از داستان انیمیشن...',
+    deleteLabel: 'حذف انیمیشن'
+  },
+  Iranian: {
+    noun: 'فیلم ایرانی',
+    modalTitle: 'ویرایش فیلم ایرانی',
+    titlePlaceholder: 'عنوان فیلم ایرانی',
+    posterLabel: 'پوستر فیلم ایرانی',
+    plotPlaceholder: 'خلاصه‌ای از داستان فیلم ایرانی...',
+    deleteLabel: 'حذف فیلم ایرانی'
+  },
+  Series: {
+    noun: 'سریال',
+    modalTitle: 'ویرایش سریال',
+    titlePlaceholder: 'عنوان سریال',
+    posterLabel: 'پوستر سریال',
+    plotPlaceholder: 'خلاصه‌ای از داستان سریال...',
+    deleteLabel: 'حذف سریال'
+  },
+  Game: {
+    noun: 'بازی',
+    modalTitle: 'ویرایش بازی',
+    titlePlaceholder: 'عنوان بازی',
+    posterLabel: 'پوستر بازی',
+    plotPlaceholder: '',
+    deleteLabel: 'حذف بازی'
+  }
+};
 
 /**
  * Q6: structured error code → the inline slot that must show the message.
@@ -28,25 +84,82 @@ const CODE_FIELD = {
   GENRE_REQUIRED: '#editGenresError',
   GENRE_INVALID: '#editGenresError',
   NON_MOVIE_GENRE_EDIT: '#editGenresError',
+  GENRE_OP_FAILED: '#editGenresError',
   IMG_REQUIRED: '#editPosterError',
   IMG_INVALID: '#editPosterError',
   IMG_UNSUPPORTED: '#editPosterError',
-  IMG_TOO_LARGE: '#editPosterError'
+  IMG_TOO_LARGE: '#editPosterError',
+  POSTER_WRITE_FAILED: '#editPosterError'
 };
 
 class EditModal extends HTMLElement {
   constructor() {
     super();
     this._movie = null;
+    this._lastEditedUid = null;
     this._releaseFocus = null;
     this._posterFile = null;
+    this._posterPreview = null;
+    this._posterObjectUrl = null;
+    this._existingPosterUrl = null;
+    this._posterSeq = 0;
+    this._posterProcessingPromise = null;
+    this._posterProcessingInFlight = false;
     this._genres = [];
+    this._addingGenre = false;
+    this._saving = false;
+  }
+
+  _revokePosterObjectUrl() {
+    if (this._posterObjectUrl) {
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(this._posterObjectUrl); } catch {}
+      }
+      this._posterObjectUrl = null;
+    }
+  }
+
+  disconnectedCallback() {
+    this._posterSeq++;
+    this._posterProcessingPromise = null;
+    this._posterProcessingInFlight = false;
+    this._revokePosterObjectUrl();
+    if (this._releaseFocus) {
+      this._releaseFocus({ restoreFocus: false });
+      this._releaseFocus = null;
+    }
+  }
+
+  _resolveType(m) {
+    if (!m) return 'Movie';
+    if (this._isGame(m)) return 'Game';
+    if (this._isSeries(m)) return 'Series';
+    if (m.type === 'Animation' || m.type === 'Iranian' || m.type === 'Movie') {
+      return m.type;
+    }
+    return 'Movie';
+  }
+
+  _getTypeMeta(m) {
+    const type = this._resolveType(m);
+    return EDIT_TYPE_META[type] || EDIT_TYPE_META.Movie;
   }
 
   show(movie) {
     if (!movie) return;
+    this._posterSeq++;
+    this._posterProcessingPromise = null;
+    this._posterProcessingInFlight = false;
+    this._revokePosterObjectUrl();
     this._movie = movie;
+    this._lastEditedUid = movie.uid != null ? movie.uid : null;
     this._posterFile = null;
+    this._posterPreview = null;
+    this._existingPosterUrl = (movie && movie.poster)
+      ? String(movie.poster)
+      : generatePosterPlaceholder(movie.title || '', idOrTitle(movie));
+    this._addingGenre = false;
+    this._saving = false;
     // Movie-only: checkbox chips from the catalog's genres (Q2), plus this
     // movie's own genres in case the catalog list is stale.
     this._genres = movie.type === 'Movie'
@@ -54,21 +167,47 @@ class EditModal extends HTMLElement {
       : [];
     this.classList.remove('hidden');
     this.render();
-    this._releaseFocus = trapFocus(this.querySelector('#editModal'), {
-      onClose: () => this.hide()
-    });
-    document.body.style.overflow = 'hidden';
+    const dialog = this.querySelector('#editModalDialog');
+    if (this._releaseFocus) {
+      this._releaseFocus.updateContainer(dialog);
+    } else {
+      this._releaseFocus = trapFocus(dialog, {
+        onClose: () => this.hide(),
+        lockScroll: true,
+        fallbackFocus: () => this._resolveFallbackFocus()
+      });
+    }
+  }
+
+  _resolveFallbackFocus() {
+    if (this._lastEditedUid != null) {
+      const targetUid = String(this._lastEditedUid);
+      const cards = document.querySelectorAll('movie-grid [data-uid]');
+      for (const card of cards) {
+        if (card.dataset.uid === targetUid) {
+          return card.querySelector('[data-action="edit"]') || card;
+        }
+      }
+    }
+    return document.getElementById('adminPanelBtn') || document.getElementById('loginBtn');
   }
 
   hide() {
+    this._posterSeq++;
+    this._posterProcessingPromise = null;
+    this._posterProcessingInFlight = false;
+    this._revokePosterObjectUrl();
     this.classList.add('hidden');
     this._movie = null;
     this._posterFile = null;
+    this._posterPreview = null;
+    this._existingPosterUrl = null;
+    this._addingGenre = false;
+    this._saving = false;
     if (this._releaseFocus) {
       this._releaseFocus();
       this._releaseFocus = null;
     }
-    document.body.style.overflow = '';
   }
 
   _isSeries(m) {
@@ -105,8 +244,12 @@ class EditModal extends HTMLElement {
     `).join('');
     return html`
       <div class="edit-form-group" id="editGenres">
-        <label>ژانرها <span class="required">*</span></label>
-        <div class="edit-genre-list">${raw(boxes)}</div>
+        <label id="editGenresLabel">ژانرها <span class="required">*</span></label>
+        <div class="edit-genre-list" id="editGenreList">${raw(boxes)}</div>
+        <div class="genre-create-row">
+          <input type="text" id="editNewGenreInput" placeholder="نام ژانر جدید..." maxlength="60">
+          <button type="button" class="btn btn-secondary btn-sm" id="editGenreCreateBtn">افزودن</button>
+        </div>
         <span class="edit-form-error" id="editGenresError" hidden></span>
       </div>`;
   }
@@ -115,7 +258,7 @@ class EditModal extends HTMLElement {
     if (!this._isGame(m)) return '';
     return html`
       <div class="edit-form-group" id="editPlatforms">
-        <label>پلتفرم <span class="required">*</span></label>
+        <label id="editPlatformsLabel">پلتفرم <span class="required">*</span></label>
         <div class="edit-genre-list">
           <label class="genre-checkbox">
             <input type="checkbox" name="platforms" value="PS4">
@@ -130,12 +273,31 @@ class EditModal extends HTMLElement {
       </div>`;
   }
 
-  _renderPosterSection() {
+  _renderPosterSection(m) {
+    const meta = this._getTypeMeta(m);
+    const previewSrc = this._posterPreview || this._existingPosterUrl ||
+      generatePosterPlaceholder(m.title || '', idOrTitle(m));
+    const sourceType = this._posterPreview ? 'replacement' : 'existing';
     return html`
       <div class="edit-form-group">
-        <label for="editPosterInput">پوستر فیلم</label>
-        <input type="file" id="editPosterInput" accept="image/jpeg,image/png,image/webp,image/avif">
+        <label for="editPosterInput" id="editPosterLabel">${meta.posterLabel}</label>
+        <div class="poster-upload-area edit-poster-upload-area" id="editPosterUploadArea">
+          <div class="poster-preview edit-poster-preview" id="editPosterPreview">
+            <img
+              src="${previewSrc}"
+              alt="${m.title || meta.posterLabel}"
+              class="poster-preview-img"
+              id="editPosterPreviewImg"
+              data-poster-source="${sourceType}"
+            >
+          </div>
+        </div>
+        <div class="edit-poster-controls">
+          <input type="file" id="editPosterInput" accept="image/jpeg,image/png,image/webp,image/avif">
+          <button type="button" class="btn btn-secondary btn-sm edit-poster-reset-btn" id="editPosterResetBtn" hidden>بازگردانی پوستر فعلی</button>
+        </div>
         <span class="edit-poster-name" id="editPosterName"></span>
+        <div class="poster-size-hint" id="editPosterSizeHint"></div>
         <span class="edit-form-error" id="editPosterError" hidden></span>
       </div>`;
   }
@@ -145,19 +307,21 @@ class EditModal extends HTMLElement {
     if (!m) return;
     const isSeries = this._isSeries(m);
     const isGame = this._isGame(m);
+    const meta = this._getTypeMeta(m);
+    const requiresId = !isSeries && !isGame;
     const idField = isSeries ? '' : html`
               <div class="edit-form-group">
-                <label for="editId">شناسه/کد <span class="required">*</span></label>
-                <input type="number" id="editId" name="id" required value="${m.id || ''}" placeholder="مثال: 5273">
+                <label for="editId" id="editIdLabel">شناسه/کد${requiresId ? raw(' <span class="required">*</span>') : ''}</label>
+                <input type="number" id="editId" name="id" class="ltr-input" dir="ltr" ${requiresId ? raw('required aria-required="true"') : ''} value="${m.id || ''}" placeholder="مثال: 5273">
                 <span class="edit-form-error" id="editIdError" hidden></span>
               </div>`;
 
     this.innerHTML = html`
       <div class="edit-modal-backdrop" id="editBackdrop">
-        <div class="edit-modal" id="editModal" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+        <div class="edit-modal" id="editModalDialog" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
           <div class="edit-modal-header">
-            <h2 class="edit-modal-title" id="editModalTitle">${isGame ? 'ویرایش بازی' : 'ویرایش فیلم'}</h2>
-            <button class="edit-modal-close modal-close" id="editClose" title="بستن" aria-label="بستن">
+            <h2 class="edit-modal-title" id="editModalTitle">${meta.modalTitle}</h2>
+            <button type="button" class="edit-modal-close modal-close" id="editClose" title="بستن" aria-label="بستن">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
               </svg>
@@ -166,32 +330,32 @@ class EditModal extends HTMLElement {
           <form class="edit-modal-body" id="editForm" novalidate>
             <div class="edit-form-error edit-form-error-block" id="editFormError" role="alert" hidden></div>
             <div class="edit-form-group">
-              <label for="editTitle">عنوان <span class="required">*</span></label>
-              <input type="text" id="editTitle" name="title" required value="${m.title || ''}" placeholder="${isGame ? 'عنوان بازی' : 'عنوان فیلم'}">
+              <label for="editTitle" id="editTitleLabel">عنوان <span class="required">*</span></label>
+              <input type="text" id="editTitle" name="title" required aria-required="true" value="${m.title || ''}" placeholder="${meta.titlePlaceholder}">
               <span class="edit-form-error" id="editTitleError" hidden></span>
             </div>
             <div class="edit-form-row" style="${isGame ? 'display:none' : ''}">
               <div class="edit-form-group">
-                <label for="editYear">سال انتشار</label>
-                <input type="number" id="editYear" name="year" min="1900" max="2100" value="${m.year || ''}" placeholder="مثال: 2024">
+                <label for="editYear" id="editYearLabel">سال انتشار</label>
+                <input type="number" id="editYear" name="year" class="ltr-input" dir="ltr" min="1900" max="2100" value="${m.year || ''}" placeholder="مثال: 2024">
                 <span class="edit-form-error" id="editYearError" hidden></span>
               </div>
               ${raw(idField)}
             </div>
             <div class="edit-form-group" style="${isGame ? 'display:none' : ''}">
-              <label for="editImdb">امتیاز IMDB</label>
-              <input type="number" id="editImdb" name="imdbRating" step="0.1" min="0" max="10" value="${m.imdbRating || ''}" placeholder="مثال: 8.5">
+              <label for="editImdb" id="editImdbLabel">امتیاز IMDB</label>
+              <input type="number" id="editImdb" name="imdbRating" class="ltr-input" dir="ltr" step="0.1" min="0" max="10" value="${m.imdbRating || ''}" placeholder="مثال: 8.5">
               <span class="edit-form-error" id="editImdbError" hidden></span>
             </div>
             <div class="edit-form-group" style="${isGame ? 'display:none' : ''}">
-              <label for="editPlot">خلاصه داستان</label>
-              <textarea id="editPlot" name="plotSummary" rows="4" placeholder="خلاصه‌ای از داستان فیلم...">${m.plotSummary || ''}</textarea>
+              <label for="editPlot" id="editPlotLabel">خلاصه داستان</label>
+              <textarea id="editPlot" name="plotSummary" rows="4" placeholder="${meta.plotPlaceholder}">${m.plotSummary || ''}</textarea>
             </div>
             ${raw(this._renderGenreSection(m))}
             ${raw(this._renderPlatformSection(m))}
-            ${raw(this._renderPosterSection())}
+            ${raw(this._renderPosterSection(m))}
             <div class="edit-form-actions">
-              <button type="button" class="btn btn-danger edit-delete-btn" id="editDeleteBtn">${isGame ? 'حذف بازی' : 'حذف فیلم'}</button>
+              <button type="button" class="btn btn-danger edit-delete-btn" id="editDeleteBtn">${meta.deleteLabel}</button>
               <button type="button" class="btn btn-secondary" id="editCancelBtn">انصراف</button>
               <button type="submit" class="btn btn-primary" id="editSaveBtn">
                 <span class="btn-text">ذخیره</span>
@@ -213,7 +377,7 @@ class EditModal extends HTMLElement {
     this.querySelector('#editBackdrop').addEventListener('click', (e) => {
       if (e.target === e.currentTarget) this.hide();
     });
-    this.querySelector('#editModal').addEventListener('click', (e) => e.stopPropagation());
+    this.querySelector('#editModalDialog').addEventListener('click', (e) => e.stopPropagation());
     this.querySelector('#editForm').addEventListener('submit', (e) => {
       e.preventDefault();
       this._handleSubmit();
@@ -225,30 +389,251 @@ class EditModal extends HTMLElement {
       cb.checked = selected.has(cb.value);
     });
 
+    const genreCreateBtn = this.querySelector('#editGenreCreateBtn');
+    const newGenreInput = this.querySelector('#editNewGenreInput');
+    if (genreCreateBtn) {
+      genreCreateBtn.addEventListener('click', () => this._handleAddGenre());
+    }
+    if (newGenreInput) {
+      newGenreInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          this._handleAddGenre();
+        }
+      });
+    }
+
     // Pre-check the game's platforms (P6c E4)
     const platforms = new Set(this._movie && this._movie.platforms ? this._movie.platforms : []);
     this.querySelectorAll('#editPlatforms input[name="platforms"]').forEach(cb => {
       cb.checked = platforms.has(cb.value);
     });
 
+    const previewImg = this.querySelector('#editPosterPreviewImg');
+    if (previewImg) {
+      previewImg.addEventListener('error', () => {
+        if (!this._movie || previewImg.getAttribute('data-poster-fallback') === 'true') return;
+        if (previewImg.getAttribute('data-poster-source') === 'existing') {
+          previewImg.setAttribute('data-poster-fallback', 'true');
+          previewImg.src = generatePosterPlaceholder(this._movie.title || '', idOrTitle(this._movie));
+        }
+      });
+    }
+
+    const uploadArea = this.querySelector('#editPosterUploadArea');
     const posterInput = this.querySelector('#editPosterInput');
+    const resetBtn = this.querySelector('#editPosterResetBtn');
+
+    if (uploadArea && posterInput) {
+      uploadArea.addEventListener('click', () => posterInput.click());
+      uploadArea.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        uploadArea.classList.add('dragover');
+      });
+      uploadArea.addEventListener('dragleave', () => {
+        uploadArea.classList.remove('dragover');
+      });
+      uploadArea.addEventListener('drop', (e) => {
+        e.preventDefault();
+        uploadArea.classList.remove('dragover');
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length > 0) {
+          this._startPosterSelect(files[0]);
+        }
+      });
+    }
+
     if (posterInput) {
       posterInput.addEventListener('change', (e) => {
         const file = e.target.files && e.target.files.length ? e.target.files[0] : null;
-        this._posterFile = null;
-        this._clearErrors('#editPosterError');
-        const nameEl = this.querySelector('#editPosterName');
-        if (nameEl) nameEl.textContent = '';
-        if (!file) return;
-        const ext = (file.name.split('.').pop() || '').toLowerCase();
-        if (!(config.imageExtensions || []).includes(ext)) {
-          this._setFieldError('#editPosterError', 'فرمت تصویر نامعتبر است');
-          e.target.value = '';
-          return;
-        }
-        this._posterFile = file;
-        if (nameEl) nameEl.textContent = file.name;
+        this._startPosterSelect(file);
       });
+    }
+
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        this._posterSeq++;
+        this._posterProcessingPromise = null;
+        this._posterProcessingInFlight = false;
+        this._clearErrors('#editPosterError');
+        this._restoreExistingPosterPreview();
+      });
+    }
+  }
+
+  _startPosterSelect(file) {
+    this._posterProcessingInFlight = true;
+    const p = this._handlePosterSelect(file).finally(() => {
+      if (this._posterProcessingPromise === p) {
+        this._posterProcessingInFlight = false;
+      }
+    });
+    this._posterProcessingPromise = p;
+    return p;
+  }
+
+  _restoreExistingPosterPreview() {
+    this._revokePosterObjectUrl();
+    this._posterFile = null;
+    this._posterPreview = null;
+    const m = this._movie;
+    const fallbackUrl = m
+      ? (this._existingPosterUrl || generatePosterPlaceholder(m.title || '', idOrTitle(m)))
+      : '';
+    const imgEl = this.querySelector('#editPosterPreviewImg');
+    if (imgEl && fallbackUrl) {
+      imgEl.removeAttribute('data-poster-fallback');
+      imgEl.setAttribute('data-poster-source', 'existing');
+      imgEl.src = fallbackUrl;
+    }
+    const nameEl = this.querySelector('#editPosterName');
+    if (nameEl) nameEl.textContent = '';
+    const hintEl = this.querySelector('#editPosterSizeHint');
+    if (hintEl) hintEl.textContent = '';
+    const resetBtn = this.querySelector('#editPosterResetBtn');
+    if (resetBtn) resetBtn.hidden = true;
+    const inputEl = this.querySelector('#editPosterInput');
+    if (inputEl) inputEl.value = '';
+  }
+
+  _downscalePoster(file) {
+    return downscalePoster(file);
+  }
+
+  async _handlePosterSelect(file) {
+    this._clearErrors('#editPosterError');
+    if (!file) {
+      this._posterSeq++;
+      this._restoreExistingPosterPreview();
+      return;
+    }
+
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (!(config.imageExtensions || []).includes(ext)) {
+      this._posterSeq++;
+      this._restoreExistingPosterPreview();
+      this._setFieldError('#editPosterError', 'فرمت تصویر نامعتبر است');
+      showToast('فرمت تصویر نامعتبر است', 'error');
+      return;
+    }
+
+    if (file.size > MAX_POSTER_BYTES) {
+      this._posterSeq++;
+      this._restoreExistingPosterPreview();
+      this._setFieldError('#editPosterError', 'حجم فایل بیش از حد مجاز است (حداکثر ۳۰ مگابایت)');
+      showToast('حجم فایل بیش از حد مجاز است (حداکثر ۳۰ مگابایت)', 'error');
+      return;
+    }
+
+    const seq = ++this._posterSeq;
+    try {
+      const { dataUrl, bytes } = await this._downscalePoster(file);
+      if (seq !== this._posterSeq || !this._movie) return;
+
+      if (bytes > MAX_BACKEND_POSTER_BYTES) {
+        this._restoreExistingPosterPreview();
+        this._setFieldError('#editPosterError', 'تصویر پوستر خیلی بزرگ است (حداکثر ۸ مگابایت)');
+        showToast('تصویر پوستر خیلی بزرگ است (حداکثر ۸ مگابایت)', 'error');
+        return;
+      }
+
+      this._revokePosterObjectUrl();
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        try { this._posterObjectUrl = URL.createObjectURL(file); } catch { this._posterObjectUrl = null; }
+      }
+      this._posterFile = file;
+      this._posterPreview = dataUrl;
+
+      const imgEl = this.querySelector('#editPosterPreviewImg');
+      if (imgEl) {
+        imgEl.removeAttribute('data-poster-fallback');
+        imgEl.setAttribute('data-poster-source', 'replacement');
+        imgEl.src = dataUrl;
+      }
+      const nameEl = this.querySelector('#editPosterName');
+      if (nameEl) nameEl.textContent = file.name;
+      const hintEl = this.querySelector('#editPosterSizeHint');
+      if (hintEl) hintEl.textContent = `حجم نهایی: ${Math.max(1, Math.round(bytes / 1024))} KB`;
+      const resetBtn = this.querySelector('#editPosterResetBtn');
+      if (resetBtn) resetBtn.hidden = false;
+    } catch {
+      if (seq !== this._posterSeq || !this._movie) return;
+      this._restoreExistingPosterPreview();
+      this._setFieldError('#editPosterError', 'تصویر پوستر قابل پردازش نیست');
+      showToast('تصویر پوستر قابل پردازش نیست', 'error');
+    }
+  }
+
+  _isValidGenreName(name) {
+    if (!name || name.length > 60) return false;
+    if (name === '.' || name === '..' || name.endsWith('.')) return false;
+    if (/[/\\]/.test(name)) return false;
+    if (WIN_RESERVED_GENRE.has(name.toUpperCase())) return false;
+    for (let i = 0; i < name.length; i++) {
+      const c = name.charCodeAt(i);
+      if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return false;
+    }
+    return true;
+  }
+
+  _findGenreCheckbox(name) {
+    const target = normalizeFa(name);
+    const boxes = Array.from(this.querySelectorAll('#editGenres input[name="genres"]'));
+    return boxes.find(cb =>
+      cb.value === name || (target && normalizeFa(cb.value) === target)
+    ) || null;
+  }
+
+  _handleAddGenre() {
+    if (this._addingGenre) return;
+    const input = this.querySelector('#editNewGenreInput');
+    const btn = this.querySelector('#editGenreCreateBtn');
+    if (!input) return;
+
+    this._addingGenre = true;
+    if (btn) btn.disabled = true;
+
+    try {
+      const name = (input.value || '').normalize('NFC').trim().replace(/\s+/g, ' ');
+      if (!this._isValidGenreName(name)) {
+        this._setFieldError('#editGenresError', 'نام ژانر نامعتبر است');
+        showToast('نام ژانر نامعتبر است', 'error');
+        return;
+      }
+
+      const existing = this._findGenreCheckbox(name);
+      if (existing) {
+        this._setFieldError('#editGenresError', 'این ژانر قبلاً وجود دارد');
+        showToast('این ژانر قبلاً وجود دارد', 'error');
+        return;
+      }
+
+      this._clearErrors('#editGenresError');
+
+      const listEl = this.querySelector('#editGenreList') || this.querySelector('#editGenres .edit-genre-list');
+      if (!listEl) return;
+
+      const label = document.createElement('label');
+      label.className = 'genre-checkbox';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.name = 'genres';
+      checkbox.value = name;
+      checkbox.checked = true;
+      const span = document.createElement('span');
+      span.className = 'genre-checkbox-label';
+      span.textContent = name;
+      label.appendChild(checkbox);
+      label.appendChild(span);
+      listEl.appendChild(label);
+
+      if (!this._genres.includes(name)) {
+        this._genres.push(name);
+      }
+      input.value = '';
+    } finally {
+      this._addingGenre = false;
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -280,9 +665,23 @@ class EditModal extends HTMLElement {
   }
 
   async _handleSubmit() {
+    if (this._saving) return;
+    const wasPosterInFlight = this._posterProcessingInFlight;
+    if (this._posterProcessingPromise) {
+      try { await this._posterProcessingPromise; } catch {}
+    }
+    if (!this._movie || this._saving) return;
+    if (wasPosterInFlight) {
+      const posterErrEl = this.querySelector('#editPosterError');
+      if (posterErrEl && !posterErrEl.hidden && posterErrEl.textContent.trim()) {
+        return;
+      }
+    }
+
     const isSeries = this._isSeries(this._movie);
     const isMovie = this._isMovie(this._movie);
     const isGame = this._isGame(this._movie);
+    const meta = this._getTypeMeta(this._movie);
     let formData;
     if (isGame) {
       // Games: title + platforms only — the movie fields are hidden (E4)
@@ -312,7 +711,7 @@ class EditModal extends HTMLElement {
     this._clearErrors();
     let invalid = false;
     if (!formData.title) {
-      this._setFieldError('#editTitleError', 'عنوان فیلم الزامی است');
+      this._setFieldError('#editTitleError', `عنوان ${meta.noun} الزامی است`);
       invalid = true;
     }
     if (isGame && formData.platforms.length === 0) {
@@ -320,7 +719,7 @@ class EditModal extends HTMLElement {
       invalid = true;
     }
     if (!isSeries && !isGame && !formData.id) {
-      this._setFieldError('#editIdError', 'شناسه/کد فیلم الزامی است');
+      this._setFieldError('#editIdError', `شناسه/کد ${meta.noun} الزامی است`);
       invalid = true;
     }
     if (isMovie && formData.genres.length === 0) {
@@ -370,17 +769,12 @@ class EditModal extends HTMLElement {
     );
   }
 
-  _readAsDataURL(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(reader.error || new Error('read failed'));
-      reader.readAsDataURL(file);
-    });
-  }
-
   async _performSave(formData) {
+    if (this._saving || !this._movie) return;
+    this._saving = true;
+
     const isGame = this._isGame(this._movie);
+    const meta = this._getTypeMeta(this._movie);
     const saveBtn = this.querySelector('#editSaveBtn');
     const btnText = saveBtn.querySelector('.btn-text');
     const btnLoading = saveBtn.querySelector('.btn-loading');
@@ -391,9 +785,8 @@ class EditModal extends HTMLElement {
 
     try {
       let body = formData;
-      if (this._posterFile) {
-        const dataUrl = await this._readAsDataURL(this._posterFile);
-        body = { ...formData, poster: dataUrl };
+      if (this._posterPreview) {
+        body = { ...formData, poster: this._posterPreview };
       }
       // Q1: canonical by-uid URL for every type — poster rides the same PUT
       const url = `/api/movies/by-uid/${encodeURIComponent(this._movie.uid)}`;
@@ -406,7 +799,7 @@ class EditModal extends HTMLElement {
       try { data = await resp.json(); } catch {}
 
       if (resp.ok && data.success) {
-        showToast(isGame ? 'بازی با موفقیت بروزرسانی شد' : 'فیلم با موفقیت بروزرسانی شد', 'success');
+        showToast(`${meta.noun} با موفقیت بروزرسانی شد`, 'success');
         this.hide();
         await store.loadCatalog();
         // Games never ride the movie catalog fetch — refetch them explicitly (E4)
@@ -418,9 +811,10 @@ class EditModal extends HTMLElement {
       this._setFormError('خطا در اتصال به سرور');
       showToast('خطا در اتصال به سرور', 'error');
     } finally {
-      saveBtn.disabled = false;
-      btnText.style.display = 'inline';
-      btnLoading.style.display = 'none';
+      this._saving = false;
+      if (saveBtn) saveBtn.disabled = false;
+      if (btnText) btnText.style.display = 'inline';
+      if (btnLoading) btnLoading.style.display = 'none';
     }
   }
 
@@ -429,8 +823,9 @@ class EditModal extends HTMLElement {
    * Persian text verbatim. Unknown codes fall back to the form-level alert.
    */
   _showServerError(status, data) {
+    const meta = this._getTypeMeta(this._movie);
     const code = data && data.code;
-    const msg = (data && data.error) || 'خطا در بروزرسانی فیلم';
+    const msg = (data && data.error) || `خطا در بروزرسانی ${meta.noun}`;
     const sel = code ? CODE_FIELD[code] : null;
     if (sel) {
       this._setFieldError(sel, msg);
@@ -448,13 +843,13 @@ class EditModal extends HTMLElement {
   _handleDelete() {
     const m = this._movie;
     if (!m) return;
-    const isGame = this._isGame(m);
+    const meta = this._getTypeMeta(m);
     const message = `«${m.title || ''}» حذف و به سطل زباله منتقل می‌شود.\n` +
       'از بخش «سطل زباله» در پنل مدیر قابل بازگردانی است.\n' +
       'آیا مطمئن هستید؟';
     document.getElementById('confirmModal').show(
       message,
-      isGame ? 'حذف بازی' : 'حذف فیلم',
+      meta.deleteLabel,
       () => this._performDelete()
     );
   }
@@ -463,6 +858,7 @@ class EditModal extends HTMLElement {
     const m = this._movie;
     if (!m) return;
     const isGame = this._isGame(m);
+    const meta = this._getTypeMeta(m);
     try {
       const resp = await api(`/api/movies/by-uid/${encodeURIComponent(m.uid)}`, {
         method: 'DELETE'
@@ -479,7 +875,7 @@ class EditModal extends HTMLElement {
         if (isGame) await store.fetchGames();
       } else {
         // Server's Persian error verbatim — modal stays open, movie stays put
-        showToast((data && data.error) || 'حذف فیلم ناموفق بود', 'error');
+        showToast((data && data.error) || `حذف ${meta.noun} ناموفق بود`, 'error');
       }
     } catch {
       showToast('خطا در اتصال به سرور', 'error');

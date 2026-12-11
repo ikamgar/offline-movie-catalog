@@ -598,7 +598,7 @@ describe('CSP-SAN — zero CSP violations during full app walkthrough', () => {
 
     // ── Add-movie modal (hits next-id) ──
     await page.click('#addMovieBtn');
-    await page.waitForSelector('add-modal #addModal', { state: 'visible', timeout: 5000 });
+    await page.waitForSelector('add-modal #addModalDialog', { state: 'visible', timeout: 5000 });
     await page.waitForTimeout(400);
     await page.click('add-modal #addCancelBtn');
     await page.waitForTimeout(300);
@@ -1285,4 +1285,1776 @@ describe('P4 — AC4 customer selection survives server restart', () => {
     assert.equal(stillLocal, 3, `local selection must not be wiped by empty server state after restart, got ${stillLocal}`);
   });
 });
+
+// ─── P3 — Genre Sidebar, Catalog Toolbar, Empty States & List View ──────────
+
+describe('P3 — Genre Sidebar, Catalog Toolbar, Empty States & List View', () => {
+  let browser, stub, page;
+
+  const p3Catalog = [
+    { uid: '0001', id: '0001', title: 'Inception', year: 2010, genres: ['Action', 'Sci-Fi'], type: 'Movie', poster: '/api/poster/0001', imdbRating: 8.8, plotSummary: null },
+    { uid: '0002', id: '0002', title: 'Interstellar', year: 2014, genres: ['Sci-Fi', 'Drama'], type: 'Movie', poster: '/api/poster/0002', imdbRating: 8.7, plotSummary: null },
+    { uid: '0003', id: '0003', title: 'جدایی نادر از سیمین', year: 2011, genres: ['Drama'], type: 'Iranian', poster: '/api/poster/0003', imdbRating: 8.3, plotSummary: null },
+    { uid: 'series:dark', id: null, title: 'Dark', year: 2017, genres: ['Sci-Fi'], type: 'Series', poster: '/api/poster/series-dark', imdbRating: 8.7, plotSummary: null }
+  ];
+
+  const p3Games = [
+    { uid: 'game:god of war', title: 'God of War', platforms: ['PS4'], type: 'Game', poster: '/api/game-poster/gow' },
+    { uid: 'game:spider-man 2', title: 'Spider-Man 2', platforms: ['PS5'], type: 'Game', poster: '/api/game-poster/sm2' }
+  ];
+
+  before(async () => {
+    browser = await chromium.launch();
+    stub = await startUIStub(p3Catalog, { games: p3Games });
+    page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await page.goto(`http://localhost:${stub.port}/`);
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length >= 4);
+  });
+
+  after(async () => {
+    if (page) await page.close().catch(() => {});
+    if (stub) await stub.close();
+    if (browser) await browser.close();
+  });
+
+  it('P3-1: Genre Sidebar — Enter/Space activation, active category clearing, close affordance click, aria-pressed sync, no nested controls', async () => {
+    // Verify initial ARIA state and absence of nested interactive controls
+    const initialA11y = await page.evaluate(() => {
+      const items = Array.from(document.querySelectorAll('#genreList .genre-item'));
+      const nestedInteractive = items.some(el =>
+        el.querySelector('button, a, input, select, textarea, [role="button"], [tabindex]'));
+      const allItem = items.find(el => (el.dataset.category || '') === '');
+      return {
+        count: items.length,
+        allRoleAndTabindex: items.every(el => el.getAttribute('role') === 'button' && el.getAttribute('tabindex') === '0'),
+        nestedInteractive,
+        allPressed: allItem ? allItem.getAttribute('aria-pressed') : null,
+        othersUnpressed: items.filter(el => el !== allItem).every(el => el.getAttribute('aria-pressed') === 'false')
+      };
+    });
+    assert.ok(initialA11y.count >= 5, `expected genre items in sidebar, got ${initialA11y.count}`);
+    assert.equal(initialA11y.allRoleAndTabindex, true, 'every .genre-item must have role="button" and tabindex="0"');
+    assert.equal(initialA11y.nestedInteractive, false, '.genre-item must not contain nested interactive controls');
+    assert.equal(initialA11y.allPressed, 'true', '"All Movies" item must initially have aria-pressed="true"');
+    assert.equal(initialA11y.othersUnpressed, true, 'inactive genre items must have aria-pressed="false"');
+
+    // Activate 'Iranian' category via Enter key
+    await page.evaluate(() => {
+      const item = document.querySelector('#genreList .genre-item[data-category="Iranian"]');
+      item.focus();
+      item.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 1);
+
+    const afterEnter = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      const irItem = document.querySelector('#genreList .genre-item[data-category="Iranian"]');
+      const allItem = document.querySelector('#genreList .genre-item[data-category=""]');
+      const closeEl = irItem ? irItem.querySelector('.genre-item-close') : null;
+      return {
+        selectedCategory: store.state.selectedCategory,
+        irPressed: irItem ? irItem.getAttribute('aria-pressed') : null,
+        allPressed: allItem ? allItem.getAttribute('aria-pressed') : null,
+        closeTag: closeEl ? closeEl.tagName : null,
+        closeAriaHidden: closeEl ? closeEl.getAttribute('aria-hidden') : null,
+        nestedButtons: irItem ? irItem.querySelectorAll('button').length : -1
+      };
+    });
+    assert.equal(afterEnter.selectedCategory, 'Iranian', 'Enter key must select Iranian category');
+    assert.equal(afterEnter.irPressed, 'true', 'active category item must have aria-pressed="true"');
+    assert.equal(afterEnter.allPressed, 'false', '"All Movies" must have aria-pressed="false" when a category is active');
+    assert.equal(afterEnter.closeTag, 'SPAN', '.genre-item-close must be a non-button span');
+    assert.equal(afterEnter.closeAriaHidden, 'true', '.genre-item-close must have aria-hidden="true"');
+    assert.equal(afterEnter.nestedButtons, 0, 'active .genre-item must contain zero nested <button> elements');
+
+    // Activate 'Sci-Fi' genre via Space key
+    await page.evaluate(() => {
+      const item = document.querySelector('#genreList .genre-item[data-category="Sci-Fi"]');
+      item.focus();
+      item.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 3);
+
+    const afterSpace = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      const scifiItem = document.querySelector('#genreList .genre-item[data-category="Sci-Fi"]');
+      return {
+        selectedCategory: store.state.selectedCategory,
+        scifiPressed: scifiItem ? scifiItem.getAttribute('aria-pressed') : null
+      };
+    });
+    assert.equal(afterSpace.selectedCategory, 'Sci-Fi', 'Space key must select Sci-Fi category');
+    assert.equal(afterSpace.scifiPressed, 'true', 'Sci-Fi item must have aria-pressed="true"');
+
+    // Click the close affordance (.genre-item-close) — must clear category without re-selecting parent category
+    const closeResult = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      let selectCalls = 0;
+      const origSelect = store.selectCategory.bind(store);
+      store.selectCategory = (...args) => { selectCalls++; return origSelect(...args); };
+      try {
+        const closeEl = document.querySelector('#genreList .genre-item.active .genre-item-close');
+        closeEl.click();
+        await new Promise(r => setTimeout(r, 0));
+      } finally {
+        store.selectCategory = origSelect;
+      }
+      return {
+        selectedCategory: store.state.selectedCategory,
+        selectCalls,
+        cards: document.querySelectorAll('movie-card').length
+      };
+    });
+    assert.equal(closeResult.selectedCategory, null, 'clicking .genre-item-close must clear selectedCategory');
+    assert.equal(closeResult.selectCalls, 0, 'clicking .genre-item-close must not call store.selectCategory');
+    assert.equal(closeResult.cards, 4, 'clearing category via close affordance must restore all 4 movie cards');
+
+    // Select a category again and clear via "All Movies" (data-category="") keyboard activation
+    await page.evaluate(() => {
+      const item = document.querySelector('#genreList .genre-item[data-category="Action"]');
+      item.click();
+    });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 1);
+    await page.evaluate(() => {
+      const allItem = document.querySelector('#genreList .genre-item[data-category=""]');
+      allItem.focus();
+      allItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 4);
+  });
+
+  it('P3-2: Catalog Toolbar — result counts in Movies & Games modes, search+category filters, clear-filters resets store & search input, Grid/List aria-pressed sync', async () => {
+    // Unfiltered Movies mode count
+    const moviesUnfiltered = await page.evaluate(() => ({
+      bannerName: document.querySelector('#categoryBannerName')?.textContent.trim(),
+      resultCount: document.querySelector('#catalogResultCount')?.textContent.trim(),
+      clearHidden: document.querySelector('#clearCatalogFiltersBtn')?.hidden,
+      gridPressed: document.querySelector('[data-view-mode="grid"]')?.getAttribute('aria-pressed'),
+      listPressed: document.querySelector('[data-view-mode="list"]')?.getAttribute('aria-pressed')
+    }));
+    assert.equal(moviesUnfiltered.bannerName, 'همه فیلم‌ها');
+    assert.equal(moviesUnfiltered.resultCount, '۴ فیلم');
+    assert.equal(moviesUnfiltered.clearHidden, true, 'clear filters button must be hidden when no filter is active');
+    assert.equal(moviesUnfiltered.gridPressed, 'true');
+    assert.equal(moviesUnfiltered.listPressed, 'false');
+
+    // Filter by category + search query
+    await page.evaluate(() => {
+      document.querySelector('#genreList .genre-item[data-category="Sci-Fi"]').click();
+      const input = document.querySelector('search-bar .search-input');
+      input.value = 'Interstellar';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 1);
+
+    const moviesFiltered = await page.evaluate(() => ({
+      bannerName: document.querySelector('#categoryBannerName')?.textContent.trim(),
+      resultCount: document.querySelector('#catalogResultCount')?.textContent.trim(),
+      clearHidden: document.querySelector('#clearCatalogFiltersBtn')?.hidden,
+      inputValue: document.querySelector('search-bar .search-input')?.value
+    }));
+    assert.equal(moviesFiltered.bannerName, 'Sci-Fi');
+    assert.equal(moviesFiltered.resultCount, '۱ از ۴ فیلم');
+    assert.equal(moviesFiltered.clearHidden, false, 'clear filters button must be visible when filters are active');
+    assert.equal(moviesFiltered.inputValue, 'Interstellar');
+
+    // Click #clearCatalogFiltersBtn — must reset both Store filters and visible search input
+    await page.click('#clearCatalogFiltersBtn');
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 4);
+
+    const afterClear = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return {
+        selectedCategory: store.state.selectedCategory,
+        searchQuery: store.state.searchQuery,
+        inputValue: document.querySelector('search-bar .search-input')?.value,
+        resultCount: document.querySelector('#catalogResultCount')?.textContent.trim(),
+        clearHidden: document.querySelector('#clearCatalogFiltersBtn')?.hidden
+      };
+    });
+    assert.equal(afterClear.selectedCategory, null, 'clear filters must reset selectedCategory');
+    assert.equal(afterClear.searchQuery, '', 'clear filters must reset searchQuery');
+    assert.equal(afterClear.inputValue, '', 'clear filters must clear the visible search input value');
+    assert.equal(afterClear.resultCount, '۴ فیلم');
+    assert.equal(afterClear.clearHidden, true);
+
+    // Switch to Games mode and verify Games result counts
+    await page.click('#mediaModeToggle [data-mode="games"]');
+    await page.waitForFunction(() => document.querySelectorAll('movie-card.game-card').length === 2);
+
+    const gamesUnfiltered = await page.evaluate(() => ({
+      bannerName: document.querySelector('#categoryBannerName')?.textContent.trim(),
+      resultCount: document.querySelector('#catalogResultCount')?.textContent.trim()
+    }));
+    assert.equal(gamesUnfiltered.bannerName, 'همه بازی‌ها');
+    assert.equal(gamesUnfiltered.resultCount, '۲ بازی');
+
+    await page.evaluate(() => {
+      document.querySelector('#genreList .genre-item[data-category="PS5"]').click();
+    });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card.game-card').length === 1);
+
+    const gamesFiltered = await page.evaluate(() => ({
+      bannerName: document.querySelector('#categoryBannerName')?.textContent.trim(),
+      resultCount: document.querySelector('#catalogResultCount')?.textContent.trim()
+    }));
+    assert.equal(gamesFiltered.bannerName, 'پلی‌استیشن ۵');
+    assert.equal(gamesFiltered.resultCount, '۱ از ۲ بازی');
+
+    // Switch back to Movies mode
+    await page.click('#mediaModeToggle [data-mode="movies"]');
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 4);
+
+    // Toggle List view and Grid view via toolbar buttons and verify aria-pressed + Store state
+    await page.click('[data-view-mode="list"]');
+    await page.waitForFunction(() => document.querySelector('movie-grid .movie-grid')?.classList.contains('list-view'));
+    const listViewState = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return {
+        viewMode: store.state.viewMode,
+        hasListClass: document.querySelector('movie-grid .movie-grid')?.classList.contains('list-view'),
+        gridPressed: document.querySelector('[data-view-mode="grid"]')?.getAttribute('aria-pressed'),
+        listPressed: document.querySelector('[data-view-mode="list"]')?.getAttribute('aria-pressed')
+      };
+    });
+    assert.equal(listViewState.viewMode, 'list');
+    assert.equal(listViewState.hasListClass, true);
+    assert.equal(listViewState.gridPressed, 'false');
+    assert.equal(listViewState.listPressed, 'true');
+
+    await page.click('[data-view-mode="grid"]');
+    await page.waitForFunction(() => !document.querySelector('movie-grid .movie-grid')?.classList.contains('list-view'));
+    const gridViewState = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return {
+        viewMode: store.state.viewMode,
+        hasListClass: document.querySelector('movie-grid .movie-grid')?.classList.contains('list-view'),
+        gridPressed: document.querySelector('[data-view-mode="grid"]')?.getAttribute('aria-pressed'),
+        listPressed: document.querySelector('[data-view-mode="list"]')?.getAttribute('aria-pressed')
+      };
+    });
+    assert.equal(gridViewState.viewMode, 'grid');
+    assert.equal(gridViewState.hasListClass, false);
+    assert.equal(gridViewState.gridPressed, 'true');
+    assert.equal(gridViewState.listPressed, 'false');
+  });
+
+  it('P3-3: Empty States — No Search Results, No Category/Platform Results, Empty Movies Library, Empty Games Library, and reset behavior', async () => {
+    // 1. No Search Results + reset button
+    await page.evaluate(() => {
+      const input = document.querySelector('search-bar .search-input');
+      input.value = 'NonExistentTitleXYZ';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForSelector('movie-grid .empty-state', { timeout: 5000 });
+
+    const searchEmpty = await page.evaluate(() => ({
+      title: document.querySelector('movie-grid .empty-state-title')?.textContent.trim(),
+      btnText: document.querySelector('movie-grid .empty-state-reset-btn')?.textContent.trim()
+    }));
+    assert.equal(searchEmpty.title, 'نتیجه‌ای برای جستجوی شما یافت نشد');
+    assert.equal(searchEmpty.btnText, 'پاک کردن جستجو و فیلترها');
+
+    // Click empty-state reset button -> clears search and restores cards
+    await page.click('movie-grid .empty-state-reset-btn');
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 4);
+    const searchInputAfterReset = await page.evaluate(() => document.querySelector('search-bar .search-input')?.value);
+    assert.equal(searchInputAfterReset, '', 'empty state reset must clear the search input');
+
+    // 2. No Category Results in Movies mode ('Animation' has 0 items in p3Catalog) + reset button
+    await page.evaluate(() => {
+      document.querySelector('#genreList .genre-item[data-category="Animation"]').click();
+    });
+    await page.waitForSelector('movie-grid .empty-state', { timeout: 5000 });
+
+    const catEmpty = await page.evaluate(() => ({
+      title: document.querySelector('movie-grid .empty-state-title')?.textContent.trim(),
+      btnText: document.querySelector('movie-grid .empty-state-reset-btn')?.textContent.trim()
+    }));
+    assert.equal(catEmpty.title, 'فیلمی در این دسته‌بندی یافت نشد');
+    assert.equal(catEmpty.btnText, 'نمایش همه موارد');
+
+    // Click empty-state reset button -> clears category and restores all 4 movies
+    await page.click('movie-grid .empty-state-reset-btn');
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 4);
+
+    // 3. No Platform Results in Games mode + reset button
+    await page.click('#mediaModeToggle [data-mode="games"]');
+    await page.waitForFunction(() => document.querySelectorAll('movie-card.game-card').length === 2);
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store._set({ selectedCategory: 'PS5', filteredMovies: [] });
+    });
+    await page.waitForSelector('movie-grid .empty-state', { timeout: 5000 });
+
+    const gamePlatEmpty = await page.evaluate(() => ({
+      title: document.querySelector('movie-grid .empty-state-title')?.textContent.trim(),
+      btnText: document.querySelector('movie-grid .empty-state-reset-btn')?.textContent.trim()
+    }));
+    assert.equal(gamePlatEmpty.title, 'بازی‌ای در این پلتفرم یافت نشد');
+    assert.equal(gamePlatEmpty.btnText, 'نمایش همه موارد');
+
+    await page.click('movie-grid .empty-state-reset-btn');
+    await page.waitForFunction(() => document.querySelectorAll('movie-card.game-card').length === 2);
+
+    // 4. Empty Games Library (totalGames === 0, no active filters) -> no reset button
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store._set({ totalGames: 0, filteredMovies: [], selectedCategory: null, searchQuery: '' });
+    });
+    await page.waitForSelector('movie-grid .empty-state', { timeout: 5000 });
+
+    const emptyGamesLib = await page.evaluate(() => ({
+      title: document.querySelector('movie-grid .empty-state-title')?.textContent.trim(),
+      hasResetBtn: Boolean(document.querySelector('movie-grid .empty-state-reset-btn'))
+    }));
+    assert.equal(emptyGamesLib.title, 'هنوز بازی‌ای در کاتالوگ ثبت نشده است');
+    assert.equal(emptyGamesLib.hasResetBtn, false, 'empty games library without filters must not render a filter reset button');
+
+    // Restore games count and switch back to Movies mode
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store._set({ totalGames: 2 });
+      store.setMediaMode('movies');
+    });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 4);
+
+    // 5. Empty Movies Library (totalMovies === 0, no active filters) -> no reset button
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store._set({ totalMovies: 0, filteredMovies: [], selectedCategory: null, searchQuery: '' });
+    });
+    await page.waitForSelector('movie-grid .empty-state', { timeout: 5000 });
+
+    const emptyMoviesLib = await page.evaluate(() => ({
+      title: document.querySelector('movie-grid .empty-state-title')?.textContent.trim(),
+      hasResetBtn: Boolean(document.querySelector('movie-grid .empty-state-reset-btn'))
+    }));
+    assert.equal(emptyMoviesLib.title, 'کاتالوگ فیلم خالی است');
+    assert.equal(emptyMoviesLib.hasResetBtn, false, 'empty movies library without filters must not render a filter reset button');
+
+    // Restore movies state
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store._set({ totalMovies: 4 });
+      store._applyFilters();
+    });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length === 4);
+  });
+
+  it('P3-4: List View — customer selection and admin edit work for both Movies and Games without triggering movie-detail navigation', async () => {
+    // Switch to List View
+    await page.click('[data-view-mode="list"]');
+    await page.waitForSelector('movie-grid .movie-grid.list-view', { timeout: 5000 });
+
+    // Customer mode (Movies): click select button on first movie card in list view
+    const movieSelectCustomer = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      const card = document.querySelector('movie-grid .movie-grid.list-view movie-card');
+      const btn = card.querySelector('[data-action="select"]');
+      const cs = getComputedStyle(card.querySelector('.movie-card-overlay'));
+      const rect = btn.getBoundingClientRect();
+      btn.click();
+      await new Promise(r => setTimeout(r, 0));
+      const detailOpen = Boolean(document.querySelector('movie-detail:not(.hidden) #detailModal'));
+      return {
+        overlayDisplay: cs.display,
+        btnVisible: rect.width > 0 && rect.height > 0,
+        isSelected: store.isSelected(card.movie.uid),
+        cardHasSelectedClass: card.classList.contains('selected'),
+        detailHidden: !detailOpen
+      };
+    });
+    assert.notEqual(movieSelectCustomer.overlayDisplay, 'none', 'list-view overlay must not be display:none');
+    assert.equal(movieSelectCustomer.btnVisible, true, 'list-view select button must be rendered and visible');
+    assert.equal(movieSelectCustomer.isSelected, true, 'clicking select in list view must select the movie');
+    assert.equal(movieSelectCustomer.cardHasSelectedClass, true);
+    assert.equal(movieSelectCustomer.detailHidden, true, 'clicking select in list view must not open movie-detail');
+
+    // Customer mode (Games): switch to Games in List View and select a game card
+    await page.click('#mediaModeToggle [data-mode="games"]');
+    await page.waitForFunction(() => document.querySelectorAll('movie-grid .movie-grid.list-view movie-card.game-card').length === 2);
+
+    const gameSelectCustomer = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      const card = document.querySelector('movie-grid .movie-grid.list-view movie-card.game-card');
+      const btn = card.querySelector('[data-action="select"]');
+      btn.click();
+      await new Promise(r => setTimeout(r, 0));
+      const detailOpen = Boolean(document.querySelector('movie-detail:not(.hidden) #detailModal'));
+      return {
+        isSelected: store.isSelected(card.movie.uid),
+        detailHidden: !detailOpen
+      };
+    });
+    assert.equal(gameSelectCustomer.isSelected, true, 'clicking select on a game card in list view must select the game');
+    assert.equal(gameSelectCustomer.detailHidden, true, 'clicking select on a game card in list view must not open movie-detail');
+
+    // Log in as Admin and verify Edit action in List View for both Games and Movies without opening movie-detail
+    await page.click('#loginBtn');
+    await page.waitForSelector('login-modal.open #username', { state: 'visible', timeout: 5000 });
+    await page.fill('#username', 'admin');
+    await page.fill('#password', 'password123');
+    await page.click('#submitBtn');
+    await page.waitForSelector('#adminPanel:not(.hidden)', { timeout: 5000 });
+    await page.waitForTimeout(300);
+
+    // Admin edit on Game card in List View
+    await page.evaluate(() => {
+      const card = document.querySelector('movie-grid .movie-grid.list-view movie-card.game-card');
+      card.querySelector('[data-action="edit"]').click();
+    });
+    await page.waitForSelector('edit-modal:not(.hidden) #editForm', { timeout: 5000 });
+    const gameEditCheck = await page.evaluate(() => {
+      const detailOpen = Boolean(document.querySelector('movie-detail:not(.hidden) #detailModal'));
+      return {
+        editOpen: !document.querySelector('edit-modal').classList.contains('hidden'),
+        detailHidden: !detailOpen
+      };
+    });
+    assert.equal(gameEditCheck.editOpen, true, 'clicking edit on a game card in list view must open edit-modal');
+    assert.equal(gameEditCheck.detailHidden, true, 'clicking edit on a game card in list view must not open movie-detail');
+    await page.click('#editCancelBtn');
+    await page.waitForFunction(() => document.querySelector('edit-modal')?.classList.contains('hidden'), null, { timeout: 5000 });
+
+    // Switch back to Movies mode in List View and verify Admin edit on Movie card
+    await page.click('#mediaModeToggle [data-mode="movies"]');
+    await page.waitForFunction(() => document.querySelectorAll('movie-grid .movie-grid.list-view movie-card:not(.game-card)').length === 4);
+
+    await page.evaluate(() => {
+      const card = document.querySelector('movie-grid .movie-grid.list-view movie-card');
+      card.querySelector('[data-action="edit"]').click();
+    });
+    await page.waitForSelector('edit-modal:not(.hidden) #editForm', { timeout: 5000 });
+    const movieEditCheck = await page.evaluate(() => {
+      const detailOpen = Boolean(document.querySelector('movie-detail:not(.hidden) #detailModal'));
+      return {
+        editOpen: !document.querySelector('edit-modal').classList.contains('hidden'),
+        detailHidden: !detailOpen
+      };
+    });
+    assert.equal(movieEditCheck.editOpen, true, 'clicking edit on a movie card in list view must open edit-modal');
+    assert.equal(movieEditCheck.detailHidden, true, 'clicking edit on a movie card in list view must not open movie-detail');
+    await page.click('#editCancelBtn');
+    await page.waitForFunction(() => document.querySelector('edit-modal')?.classList.contains('hidden'), null, { timeout: 5000 });
+  });
+});
+
+// ─── Phase 4 — Persistent Selection, Selection Sidebar, Detail Modal & Copy/Print ──
+
+describe('P4-Phase4 — Persistent Selection, Selection Sidebar, Detail Modal & Copy/Print', () => {
+  let browser, stub, page;
+  let gameGetCount = 0;
+
+  const p4Catalog = [
+    { uid: '0001', id: '0001', title: 'Inception', year: 2010, genres: ['Action', 'Sci-Fi'], type: 'Movie', poster: '/api/poster/0001', imdbRating: 8.8, plotSummary: 'A thief who steals corporate secrets through dream-sharing technology.' },
+    { uid: '0002', id: '0002', title: 'Interstellar', year: 2014, genres: ['Sci-Fi', 'دوبله فارسی'], type: 'Movie', poster: '/api/poster/0002', imdbRating: 8.7, plotSummary: 'A team of explorers travel through a wormhole in space.' },
+    { uid: 'series:dark', id: null, title: 'Dark', year: 2017, genres: ['Sci-Fi'], type: 'Series', poster: '/api/poster/series-dark', imdbRating: 8.7, plotSummary: 'A family saga with a supernatural twist.' }
+  ];
+
+  const p4Games = [
+    { uid: 'game:god of war', title: 'God of War', platforms: ['PS4', 'PS5'], type: 'Game', poster: '/api/game-poster/gow' },
+    { uid: 'game:spider-man 2', title: 'Spider-Man 2', platforms: ['PS5'], type: 'Game', poster: '/api/game-poster/sm2' }
+  ];
+
+  before(async () => {
+    browser = await chromium.launch();
+    stub = await startUIStub(p4Catalog, { games: p4Games });
+    const context = await browser.newContext({
+      viewport: { width: 1400, height: 900 },
+      permissions: ['clipboard-read', 'clipboard-write']
+    });
+    page = await context.newPage();
+    page.on('request', (req) => {
+      if (req.url().endsWith('/api/games') && req.method() === 'GET') {
+        gameGetCount++;
+      }
+    });
+    await page.goto(`http://localhost:${stub.port}/`);
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length >= 3);
+  });
+
+  after(async () => {
+    if (page) await page.close().catch(() => {});
+    if (stub) await stub.close();
+    if (browser) await browser.close();
+  });
+
+  it('P4-UI-1: Cold-start movie/game selection persistence, race while games load, WS sync & zero unnecessary game fetch', async () => {
+    // 1. No unnecessary /api/games request when no persisted game UID exists
+    assert.equal(gameGetCount, 0, 'Must not fetch /api/games on boot when no game is selected');
+
+    // 2. Select one movie ("0001") and one game ("game:god of war")
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store.select('0001');
+      await store.setMediaMode('games');
+      store.select('game:god of war');
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#selectionList .selection-item').length === 2);
+
+    // 3. Reload application and remain in Movies mode
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length >= 3);
+    await page.waitForFunction(() => document.querySelectorAll('#selectionList .selection-item').length === 2);
+
+    const reloadMoviesState = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return {
+        mediaMode: store.state.mediaMode,
+        selectedUids: store.state.selectedMovies.map(m => m.uid),
+        sidebarUids: Array.from(document.querySelectorAll('#selectionList .selection-item')).map(el => el.dataset.uid),
+        sidebarCount: document.querySelector('#selectionCount')?.textContent?.trim(),
+        headerCount: document.querySelector('#customerSelectionCount')?.textContent?.trim()
+      };
+    });
+    assert.equal(reloadMoviesState.mediaMode, 'movies', 'Must remain in movies mode after reload');
+    assert.deepEqual(reloadMoviesState.selectedUids, ['0001', 'game:god of war'], 'Both movie and game must resolve in store.state.selectedMovies');
+    assert.deepEqual(reloadMoviesState.sidebarUids, ['0001', 'game:god of war'], 'Selection Sidebar must display both movie and game in Movies mode');
+    assert.equal(reloadMoviesState.sidebarCount, '2', 'Selection count badge must equal 2');
+    assert.equal(reloadMoviesState.headerCount, '2', 'Header selection count badge must equal 2');
+
+    // 4. Cold-start from localStorage (uninitialized server state) + selecting another movie while /api/games is still in flight
+    stub.wsState.bootId = 'boot-p4-cold';
+    stub.wsState.selectionOnAck = { updatedAt: null, movies: [] };
+
+    let releaseGames;
+    const gamesGate = new Promise(r => { releaseGames = r; });
+    await page.route('**/api/games', async (route) => {
+      await gamesGate;
+      await route.continue();
+    });
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length >= 3);
+
+    // Select movie "0002" while /api/games is still in flight
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store.select('0002');
+    });
+
+    releaseGames();
+    await page.waitForFunction(async () => {
+      const { store } = await import('/js/store.js');
+      return store.state.selectedMovies.length === 3;
+    });
+    await page.unroute('**/api/games');
+    await page.waitForTimeout(100);
+
+    const afterSlowLoad = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return {
+        selectedUids: store.state.selectedMovies.map(m => m.uid),
+        sidebarUids: Array.from(document.querySelectorAll('#selectionList .selection-item')).map(el => el.dataset.uid),
+        sidebarCount: document.querySelector('#selectionCount')?.textContent?.trim(),
+        localStorageUids: JSON.parse(localStorage.getItem('mc_selectedMovies') || '[]')
+      };
+    });
+    assert.deepEqual(afterSlowLoad.selectedUids, ['0001', 'game:god of war', '0002'], 'Selecting a movie while games load must not drop persisted game UID');
+    assert.deepEqual(afterSlowLoad.sidebarUids, ['0001', 'game:god of war', '0002'], 'Sidebar must list all 3 items in tick order');
+    assert.equal(afterSlowLoad.sidebarCount, '3');
+    assert.deepEqual(afterSlowLoad.localStorageUids, ['0001', 'game:god of war', '0002']);
+    assert.deepEqual(stub.wsState.selectionOnAck.movies.map(m => m.uid), ['0001', 'game:god of war', '0002'], 'WebSocket sync must receive all 3 items');
+
+    // 5. Switch between Movies and Games modes without losing selections
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      await store.setMediaMode('games');
+      await store.setMediaMode('movies');
+    });
+    const afterSwitch = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return store.state.selectedMovies.map(m => m.uid);
+    });
+    assert.deepEqual(afterSwitch, ['0001', 'game:god of war', '0002']);
+  });
+
+  it('P4-UI-2: Selection Sidebar — semantic sibling buttons, keyboard/click detail open, remove isolation, incremental DOM & desktop/mobile reopening', async () => {
+    // Verify semantic sibling buttons and zero nested interactive controls
+    const domCheck = await page.evaluate(() => {
+      const item = document.querySelector('#selectionList .selection-item[data-uid="0001"]');
+      const detailBtn = item?.querySelector('button.selection-item-detail[type="button"][data-action="detail"]');
+      const removeBtn = item?.querySelector('button.selection-item-remove[type="button"][data-action="remove"]');
+      const nestedInteractive = item ? item.querySelectorAll('button button, button a, [role="button"] button').length : -1;
+      return {
+        itemTag: item?.tagName,
+        itemRole: item?.getAttribute('role'),
+        hasDetailBtn: Boolean(detailBtn),
+        hasRemoveBtn: Boolean(removeBtn),
+        detailAria: detailBtn?.getAttribute('aria-label') || '',
+        removeAria: removeBtn?.getAttribute('aria-label') || '',
+        nestedInteractive
+      };
+    });
+    assert.equal(domCheck.itemTag, 'DIV');
+    assert.equal(domCheck.itemRole, null, '.selection-item must not have role="button"');
+    assert.equal(domCheck.hasDetailBtn, true);
+    assert.equal(domCheck.hasRemoveBtn, true);
+    assert.ok(domCheck.detailAria.includes('مشاهده جزئیات') && domCheck.detailAria.includes('Inception'));
+    assert.ok(domCheck.removeAria.includes('حذف') && domCheck.removeAria.includes('Inception'));
+    assert.equal(domCheck.nestedInteractive, 0, 'Must have zero nested interactive elements');
+
+    // Incremental DOM check: store node ref for 0001, remove 0002 via remove button, verify 0001 node ref is preserved and detail modal did NOT open
+    await page.evaluate(() => {
+      window.__item0001Ref = document.querySelector('#selectionList .selection-item[data-uid="0001"]');
+      const remove0002 = document.querySelector('#selectionList .selection-item[data-uid="0002"] [data-action="remove"]');
+      remove0002.click();
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#selectionList .selection-item').length === 2);
+    const afterRemoveCheck = await page.evaluate(() => {
+      const md = document.querySelector('movie-detail');
+      return {
+        sameNodeRef: document.querySelector('#selectionList .selection-item[data-uid="0001"]') === window.__item0001Ref,
+        detailOpen: Boolean(md && !md.classList.contains('hidden') && md.querySelector('#detailModal'))
+      };
+    });
+    assert.equal(afterRemoveCheck.sameNodeRef, true, '_updateList must preserve existing .selection-item DOM nodes incrementally');
+    assert.equal(afterRemoveCheck.detailOpen, false, 'Clicking remove button must never open the Detail Modal');
+
+    // Keyboard Enter/Space activation on .selection-item-detail opens Detail Modal for that item
+    await page.focus('#selectionList .selection-item[data-uid="game:god of war"] [data-action="detail"]');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('movie-detail:not(.hidden) #detailModal', { timeout: 5000 });
+    const openedTitle = await page.evaluate(() => document.querySelector('#detailTitle')?.textContent?.trim());
+    assert.equal(openedTitle, 'God of War', 'Activating detail button on game item must open Detail Modal for God of War');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('movie-detail').classList.contains('hidden'));
+
+    // Desktop collapse and reopen via #customerSelectionBtn
+    await page.click('#closeSelection');
+    const desktopCollapsed = await page.evaluate(() => ({
+      collapsed: document.querySelector('#selectionSidebar').classList.contains('collapsed'),
+      btnVisible: getComputedStyle(document.querySelector('#customerSelectionBtn')).display !== 'none',
+      btnExpanded: document.querySelector('#customerSelectionBtn').getAttribute('aria-expanded')
+    }));
+    assert.equal(desktopCollapsed.collapsed, true);
+    assert.equal(desktopCollapsed.btnVisible, true, '#customerSelectionBtn must remain visible on desktop so collapsed sidebar can be reopened');
+    assert.equal(desktopCollapsed.btnExpanded, 'false');
+
+    await page.click('#customerSelectionBtn');
+    const desktopReopened = await page.evaluate(() => ({
+      collapsed: document.querySelector('#selectionSidebar').classList.contains('collapsed'),
+      btnExpanded: document.querySelector('#customerSelectionBtn').getAttribute('aria-expanded')
+    }));
+    assert.equal(desktopReopened.collapsed, false);
+    assert.equal(desktopReopened.btnExpanded, 'true');
+
+    // Mobile drawer focus restoration when closed via #closeSelection
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.waitForTimeout(100);
+    await page.click('#customerSelectionBtn');
+    await page.waitForFunction(() => document.querySelector('#selectionSidebar').classList.contains('open'));
+    await page.click('#closeSelection');
+    await page.waitForFunction(() => !document.querySelector('#selectionSidebar').classList.contains('open'));
+    const focusedId = await page.evaluate(() => document.activeElement?.id);
+    assert.equal(focusedId, 'customerSelectionBtn', 'Closing mobile selection drawer must restore focus to #customerSelectionBtn');
+
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.waitForTimeout(100);
+    // Ensure sidebar is open on desktop for subsequent tests
+    const isCollapsed = await page.evaluate(() => document.querySelector('#selectionSidebar').classList.contains('collapsed'));
+    if (isCollapsed) await page.click('#customerSelectionBtn');
+  });
+
+  it('P4-UI-3: Detail Modal — responsive 2-column/1-column layout, getBadge metadata, in-place selection sync & subscription cleanup', async () => {
+    await page.click('.media-mode-btn[data-mode="movies"]');
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('movie-card')).some(c => c.movie?.uid === '0002'));
+
+    const baseSubs = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return store.subscriberCount;
+    });
+
+    // Open Movie "0002" (Interstellar — has دوبله فارسی genre)
+    await page.evaluate(() => {
+      const card = Array.from(document.querySelectorAll('movie-card')).find(c => c.movie?.uid === '0002');
+      card.click();
+    });
+    await page.waitForSelector('movie-detail:not(.hidden) #detailModal', { timeout: 5000 });
+
+    const modalDesktopCheck = await page.evaluate(() => {
+      const modal = document.querySelector('#detailModal');
+      const posterCol = document.querySelector('.movie-detail-poster-col');
+      const badge = document.querySelector('.movie-detail-badge');
+      const selectBtn = document.querySelector('#detailSelect');
+      window.__selectBtnRef = selectBtn;
+      return {
+        flexDir: getComputedStyle(modal).flexDirection,
+        posterColWidth: posterCol ? Math.round(parseFloat(getComputedStyle(posterCol).width)) : 0,
+        badgeText: badge ? badge.textContent.trim() : '',
+        selectType: selectBtn?.getAttribute('type'),
+        ariaPressedBefore: selectBtn?.getAttribute('aria-pressed')
+      };
+    });
+    assert.equal(modalDesktopCheck.flexDir, 'row', 'Desktop Detail Modal must use row (two-column) layout');
+    assert.ok(modalDesktopCheck.posterColWidth >= 240 && modalDesktopCheck.posterColWidth <= 260, `Poster column width should be 240-260px, got ${modalDesktopCheck.posterColWidth}`);
+    assert.equal(modalDesktopCheck.badgeText, 'دوبله فارسی', 'Detail Modal must display getBadge language/type badge');
+    assert.equal(modalDesktopCheck.selectType, 'button');
+    assert.equal(modalDesktopCheck.ariaPressedBefore, 'false');
+
+    // Toggle selection inside modal and verify in-place button update + focus preservation
+    await page.focus('#detailSelect');
+    await page.click('#detailSelect');
+    const afterToggleInModal = await page.evaluate(() => {
+      const selectBtn = document.querySelector('#detailSelect');
+      return {
+        sameElement: selectBtn === window.__selectBtnRef,
+        stillFocused: document.activeElement === selectBtn,
+        ariaPressed: selectBtn?.getAttribute('aria-pressed'),
+        text: selectBtn?.textContent?.trim()
+      };
+    });
+    assert.equal(afterToggleInModal.sameElement, true, 'Toggling #detailSelect must update button in place without replacing DOM node');
+    assert.equal(afterToggleInModal.stillFocused, true, 'Focus must remain on #detailSelect after toggling');
+    assert.equal(afterToggleInModal.ariaPressed, 'true');
+    assert.equal(afterToggleInModal.text, '✓ انتخاب شده');
+
+    // External selection change updates #detailSelect while modal is open
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store.deselect('0002');
+    });
+    await page.waitForFunction(() => document.querySelector('#detailSelect')?.getAttribute('aria-pressed') === 'false');
+
+    // Mobile single-column layout check
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.waitForTimeout(100);
+    const mobileModalCheck = await page.evaluate(() => {
+      const modal = document.querySelector('#detailModal');
+      return {
+        flexDir: getComputedStyle(modal).flexDirection,
+        overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth
+      };
+    });
+    assert.equal(mobileModalCheck.flexDir, 'column', 'Mobile Detail Modal must stack into single column');
+    assert.equal(mobileModalCheck.overflowX, false, 'Mobile Detail Modal must not cause horizontal overflow');
+
+    // Close modal with Escape and verify zero subscription leak
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('movie-detail').classList.contains('hidden'));
+    const subsAfterClose = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return store.subscriberCount;
+    });
+    assert.equal(subsAfterClose, baseSubs, 'Closing Detail Modal must release its Store subscription');
+
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.waitForTimeout(100);
+    const isCollapsed = await page.evaluate(() => document.querySelector('#selectionSidebar').classList.contains('collapsed'));
+    if (isCollapsed) await page.click('#customerSelectionBtn');
+  });
+
+  it('P4-UI-4: Selection Sidebar Copy and Print buttons preserve FE-06 output contract', async () => {
+    const isCollapsed = await page.evaluate(() => document.querySelector('#selectionSidebar').classList.contains('collapsed'));
+    if (isCollapsed) await page.click('#customerSelectionBtn');
+
+    // Select Movie ("0001"), Series ("series:dark"), and Game ("game:god of war")
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store.clearSelection();
+      store.select('0001');
+      store.select('series:dark');
+      store.select('game:god of war');
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#selectionList .selection-item').length === 3);
+
+    // Click #copySelectionBtn in Selection Sidebar
+    await page.click('#copySelectionBtn');
+    await page.waitForTimeout(150);
+    const copiedLines = await page.evaluate(async () => {
+      const txt = await navigator.clipboard.readText();
+      return txt.trim().split(/\r?\n/);
+    });
+    assert.deepEqual(copiedLines, ['0001', 'Dark', 'God of War'], '#copySelectionBtn must copy exact idOrTitle lines');
+
+    // Click #printSelectionBtn in Selection Sidebar and inspect popup
+    const popupPromise = page.waitForEvent('popup');
+    await page.click('#printSelectionBtn');
+    const popup = await popupPromise;
+    await popup.waitForSelector('pre', { timeout: 5000 });
+    const printInfo = await popup.evaluate(() => ({
+      dir: document.documentElement.getAttribute('dir'),
+      lang: document.documentElement.getAttribute('lang'),
+      lines: (document.querySelector('pre')?.textContent || '').trim().split(/\r?\n/)
+    }));
+    await popup.close();
+
+    assert.equal(printInfo.dir, 'rtl');
+    assert.equal(printInfo.lang, 'fa');
+    assert.deepEqual(printInfo.lines, ['0001 - Inception', 'Dark', 'God of War'], '#printSelectionBtn must preserve FE-06 print output lines');
+  });
+
+  it('P4-UI-5 — S-1 recovery: transient /api/games failure during cold start preserves game UID and resolves on bounded retry', async () => {
+    await page.evaluate(() => {
+      localStorage.setItem('mc_selectedMovies', JSON.stringify(['0001', 'game:god of war']));
+    });
+
+    stub.wsState.bootId = 'boot-p4-s1';
+    stub.wsState.selectionOnAck = { updatedAt: null, movies: [] };
+
+    let gamesInterceptCount = 0;
+    const routeHandler = async (route) => {
+      gamesInterceptCount += 1;
+      if (gamesInterceptCount === 1) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Transient failure' })
+        });
+      } else {
+        await route.continue();
+      }
+    };
+
+    await page.route('**/api/games', routeHandler);
+    try {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => document.querySelectorAll('movie-card').length >= 3);
+
+      // Bounded retry (250ms first retry) should recover and resolve both movie + game in Movies mode
+      await page.waitForFunction(() => {
+        const items = document.querySelectorAll('#selectionList .selection-item');
+        return items.length === 2;
+      }, { timeout: 5000 });
+
+      const recoveredState = await page.evaluate(async () => {
+        const { store } = await import('/js/store.js');
+        return {
+          persisted: JSON.parse(localStorage.getItem('mc_selectedMovies') || '[]'),
+          selectedUids: store.state.selectedMovies.map(m => m.uid),
+          gamesLoaded: store._gamesLoaded,
+          pendingSync: store._pendingSelectionSync
+        };
+      });
+
+      assert.ok(gamesInterceptCount >= 2, 'should have retried /api/games after initial 500 failure');
+      assert.deepEqual(recoveredState.persisted, ['0001', 'game:god of war']);
+      assert.deepEqual(recoveredState.selectedUids, ['0001', 'game:god of war']);
+      assert.equal(recoveredState.gamesLoaded, true);
+      assert.equal(recoveredState.pendingSync, false);
+    } finally {
+      await page.unroute('**/api/games', routeHandler);
+    }
+  });
+});
+
+// ─── Phase 5, Step 4 — Admin Drawer & Navigation (P5-AUDIT-04) ───────────────
+
+describe('P5-Step4 — Admin Drawer & Navigation (Mobile & Desktop)', () => {
+  let browser, stub, page;
+
+  const p5Catalog = [
+    { uid: '0001', id: '0001', title: 'Inception', year: 2010, genres: ['Action', 'Sci-Fi'], type: 'Movie', poster: '/api/poster/0001', imdbRating: 8.8, plotSummary: null },
+    { uid: '0002', id: '0002', title: 'Interstellar', year: 2014, genres: ['Sci-Fi', 'Drama'], type: 'Movie', poster: '/api/poster/0002', imdbRating: 8.7, plotSummary: null },
+    { uid: 'series:dark', id: null, title: 'Dark', year: 2017, genres: ['Sci-Fi'], type: 'Series', poster: '/api/poster/series-dark', imdbRating: 8.7, plotSummary: null }
+  ];
+
+  const p5Games = [
+    { uid: 'game:god of war', title: 'God of War', platforms: ['PS4', 'PS5'], type: 'Game', poster: '/api/game-poster/gow' }
+  ];
+
+  before(async () => {
+    browser = await chromium.launch();
+    stub = await startUIStub(p5Catalog, { games: p5Games });
+    page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await page.goto(`http://localhost:${stub.port}/`);
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length >= 3);
+
+    // Log in as Admin
+    await page.click('#loginBtn');
+    await page.waitForSelector('login-modal.open #username', { state: 'visible', timeout: 5000 });
+    await page.fill('#username', 'admin');
+    await page.fill('#password', 'password123');
+    await page.click('#submitBtn');
+    await page.waitForSelector('#adminPanel:not(.hidden)', { timeout: 5000 });
+  });
+
+  after(async () => {
+    if (page) await page.close().catch(() => {});
+    if (stub) await stub.close();
+    if (browser) await browser.close();
+  });
+
+  it('P5-S4-1: Desktop Admin Drawer — close button collapses panel & restores focus, #adminPanelBtn toggles expand/collapse without mobile overlay or state reset', async () => {
+    // Seed live customer selection and active category filter to verify navigation/selection integrity
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store._set({
+        adminSelectionUpdatedAt: Date.now(),
+        adminSelection: [
+          { uid: '0001', id: '0001', title: 'Inception', year: 2010, type: 'Movie', poster: '/api/poster/0001' },
+          { uid: 'series:dark', id: null, title: 'Dark', year: 2017, type: 'Series', poster: '/api/poster/series-dark' }
+        ]
+      });
+      store.selectCategory('Sci-Fi');
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#adminPanel .admin-selection-item').length === 2);
+
+    // Verify initial desktop expanded state & button type="button" integrity
+    const initialDesktop = await page.evaluate(() => {
+      const panel = document.querySelector('#adminPanel');
+      const closeBtn = panel?.querySelector('#closeAdminPanel');
+      const headerBtn = document.querySelector('#adminPanelBtn');
+      const nonSubmitBtnsWithoutType = Array.from(
+        panel.querySelectorAll('button:not([type="submit"])')
+      ).filter(btn => btn.getAttribute('type') !== 'button').map(btn => btn.id || btn.className);
+      return {
+        hidden: panel.classList.contains('hidden'),
+        collapsed: panel.classList.contains('collapsed'),
+        width: Math.round(panel.getBoundingClientRect().width),
+        hasCloseBtn: Boolean(closeBtn),
+        closeBtnType: closeBtn?.getAttribute('type'),
+        closeBtnAria: closeBtn?.getAttribute('aria-label'),
+        headerExpanded: headerBtn?.getAttribute('aria-expanded'),
+        headerActive: headerBtn?.classList.contains('active'),
+        overlayActive: document.querySelector('#overlay')?.classList.contains('active'),
+        nonSubmitBtnsWithoutType
+      };
+    });
+
+    assert.equal(initialDesktop.hidden, false);
+    assert.equal(initialDesktop.collapsed, false, 'Admin Panel must start expanded on desktop after login');
+    assert.equal(initialDesktop.width, 320, 'Desktop Admin Panel width must be 320px when expanded');
+    assert.equal(initialDesktop.hasCloseBtn, true, 'Admin Panel header must render #closeAdminPanel');
+    assert.equal(initialDesktop.closeBtnType, 'button');
+    assert.equal(initialDesktop.closeBtnAria, 'بستن پنل مدیر');
+    assert.equal(initialDesktop.headerExpanded, 'true');
+    assert.equal(initialDesktop.headerActive, true);
+    assert.equal(initialDesktop.overlayActive, false, 'Mobile overlay must never activate on desktop');
+    assert.deepEqual(initialDesktop.nonSubmitBtnsWithoutType, [], 'All non-submit buttons in Admin Panel must have type="button"');
+
+    // Click #closeAdminPanel on desktop -> collapses panel and restores focus to #adminPanelBtn
+    await page.click('#closeAdminPanel');
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('#adminPanel');
+      return panel.classList.contains('collapsed') && Math.round(panel.getBoundingClientRect().width) === 0;
+    });
+
+    const afterDesktopClose = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      const panel = document.querySelector('#adminPanel');
+      const headerBtn = document.querySelector('#adminPanelBtn');
+      return {
+        collapsed: panel.classList.contains('collapsed'),
+        width: Math.round(panel.getBoundingClientRect().width),
+        headerExpanded: headerBtn.getAttribute('aria-expanded'),
+        headerActive: headerBtn.classList.contains('active'),
+        focusedId: document.activeElement?.id,
+        overlayActive: document.querySelector('#overlay')?.classList.contains('active'),
+        adminSelectionUids: store.state.adminSelection.map(m => m.uid),
+        selectedCategory: store.state.selectedCategory
+      };
+    });
+
+    assert.equal(afterDesktopClose.collapsed, true);
+    assert.equal(afterDesktopClose.width, 0, 'Collapsed desktop Admin Panel must have 0 width');
+    assert.equal(afterDesktopClose.headerExpanded, 'false');
+    assert.equal(afterDesktopClose.headerActive, false);
+    assert.equal(afterDesktopClose.focusedId, 'adminPanelBtn', 'Closing desktop Admin Panel via #closeAdminPanel must restore focus to #adminPanelBtn');
+    assert.equal(afterDesktopClose.overlayActive, false);
+    assert.deepEqual(afterDesktopClose.adminSelectionUids, ['0001', 'series:dark'], 'Closing Admin Panel must preserve customer selection');
+    assert.equal(afterDesktopClose.selectedCategory, 'Sci-Fi', 'Closing Admin Panel must preserve selected category');
+
+    // Click #adminPanelBtn on desktop -> re-expands panel
+    await page.click('#adminPanelBtn');
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('#adminPanel');
+      return !panel.classList.contains('collapsed') && Math.round(panel.getBoundingClientRect().width) === 320;
+    });
+
+    const afterDesktopReopen = await page.evaluate(() => {
+      const panel = document.querySelector('#adminPanel');
+      const headerBtn = document.querySelector('#adminPanelBtn');
+      return {
+        collapsed: panel.classList.contains('collapsed'),
+        width: Math.round(panel.getBoundingClientRect().width),
+        headerExpanded: headerBtn.getAttribute('aria-expanded'),
+        headerActive: headerBtn.classList.contains('active'),
+        overlayActive: document.querySelector('#overlay')?.classList.contains('active')
+      };
+    });
+
+    assert.equal(afterDesktopReopen.collapsed, false);
+    assert.equal(afterDesktopReopen.width, 320);
+    assert.equal(afterDesktopReopen.headerExpanded, 'true');
+    assert.equal(afterDesktopReopen.headerActive, true);
+    assert.equal(afterDesktopReopen.overlayActive, false);
+
+    // Click #adminPanelBtn again on desktop -> collapses panel, then click again -> re-expands
+    await page.click('#adminPanelBtn');
+    await page.waitForFunction(() => document.querySelector('#adminPanel').classList.contains('collapsed'));
+    await page.click('#adminPanelBtn');
+    await page.waitForFunction(() => !document.querySelector('#adminPanel').classList.contains('collapsed'));
+  });
+
+  it('P5-S4-2: Mobile & Tablet Admin Drawer — #closeAdminPanel, #overlay click, and Escape key close drawer, restore focus, and preserve customer selection & navigation state', async () => {
+    // First collapse on desktop to prove mobile drawer still opens at full width when resizing from a collapsed desktop state
+    await page.click('#closeAdminPanel');
+    await page.waitForFunction(() => document.querySelector('#adminPanel').classList.contains('collapsed'));
+
+    // Resize to mobile viewport (375x812)
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.waitForTimeout(100);
+
+    const mobileInitial = await page.evaluate(() => {
+      const panel = document.querySelector('#adminPanel');
+      const headerBtn = document.querySelector('#adminPanelBtn');
+      const overlay = document.querySelector('#overlay');
+      return {
+        open: panel.classList.contains('open'),
+        headerExpanded: headerBtn.getAttribute('aria-expanded'),
+        headerActive: headerBtn.classList.contains('active'),
+        overlayActive: overlay.classList.contains('active')
+      };
+    });
+    assert.equal(mobileInitial.open, false);
+    assert.equal(mobileInitial.headerExpanded, 'false');
+    assert.equal(mobileInitial.headerActive, false);
+    assert.equal(mobileInitial.overlayActive, false);
+
+    // 1. Open mobile Admin Drawer via #adminPanelBtn and close via #closeAdminPanel
+    await page.click('#adminPanelBtn');
+    await page.waitForFunction(() => document.querySelector('#adminPanel').classList.contains('open'));
+
+    const mobileOpened = await page.evaluate(() => {
+      const panel = document.querySelector('#adminPanel');
+      const headerBtn = document.querySelector('#adminPanelBtn');
+      const overlay = document.querySelector('#overlay');
+      return {
+        open: panel.classList.contains('open'),
+        width: Math.round(panel.getBoundingClientRect().width),
+        headerExpanded: headerBtn.getAttribute('aria-expanded'),
+        headerActive: headerBtn.classList.contains('active'),
+        overlayActive: overlay.classList.contains('active')
+      };
+    });
+    assert.equal(mobileOpened.open, true);
+    assert.ok(mobileOpened.width >= 280, `Mobile Admin Drawer must render at full drawer width (>=280px), got ${mobileOpened.width}`);
+    assert.equal(mobileOpened.headerExpanded, 'true');
+    assert.equal(mobileOpened.headerActive, true);
+    assert.equal(mobileOpened.overlayActive, true);
+
+    await page.click('#closeAdminPanel');
+    await page.waitForFunction(() => !document.querySelector('#adminPanel').classList.contains('open'));
+
+    const afterCloseBtn = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return {
+        open: document.querySelector('#adminPanel').classList.contains('open'),
+        overlayActive: document.querySelector('#overlay').classList.contains('active'),
+        headerExpanded: document.querySelector('#adminPanelBtn').getAttribute('aria-expanded'),
+        focusedId: document.activeElement?.id,
+        adminSelectionUids: store.state.adminSelection.map(m => m.uid),
+        selectedCategory: store.state.selectedCategory,
+        mediaMode: store.state.mediaMode
+      };
+    });
+    assert.equal(afterCloseBtn.open, false, '#closeAdminPanel must close the mobile Admin Drawer');
+    assert.equal(afterCloseBtn.overlayActive, false, 'Closing mobile Admin Drawer must deactivate #overlay');
+    assert.equal(afterCloseBtn.headerExpanded, 'false');
+    assert.equal(afterCloseBtn.focusedId, 'adminPanelBtn', 'Closing mobile Admin Drawer via #closeAdminPanel must restore focus to #adminPanelBtn');
+    assert.deepEqual(afterCloseBtn.adminSelectionUids, ['0001', 'series:dark'], 'Customer selection must remain intact after closing mobile drawer');
+    assert.equal(afterCloseBtn.selectedCategory, 'Sci-Fi', 'Category filter must remain intact after closing mobile drawer');
+    assert.equal(afterCloseBtn.mediaMode, 'movies');
+
+    // 2. Open mobile Admin Drawer and close via #overlay click
+    await page.click('#adminPanelBtn');
+    await page.waitForFunction(() => document.querySelector('#adminPanel').classList.contains('open'));
+    await page.evaluate(() => document.querySelector('#overlay').click());
+    await page.waitForFunction(() => !document.querySelector('#adminPanel').classList.contains('open'));
+
+    const afterOverlayClick = await page.evaluate(() => ({
+      open: document.querySelector('#adminPanel').classList.contains('open'),
+      overlayActive: document.querySelector('#overlay').classList.contains('active'),
+      focusedId: document.activeElement?.id
+    }));
+    assert.equal(afterOverlayClick.open, false, 'Clicking #overlay must close the mobile Admin Drawer');
+    assert.equal(afterOverlayClick.overlayActive, false);
+    assert.equal(afterOverlayClick.focusedId, 'adminPanelBtn');
+
+    // 3. Open mobile Admin Drawer and close via Escape key
+    await page.click('#adminPanelBtn');
+    await page.waitForFunction(() => document.querySelector('#adminPanel').classList.contains('open'));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#adminPanel').classList.contains('open'));
+
+    const afterEscape = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return {
+        open: document.querySelector('#adminPanel').classList.contains('open'),
+        overlayActive: document.querySelector('#overlay').classList.contains('active'),
+        focusedId: document.activeElement?.id,
+        adminSelectionUids: store.state.adminSelection.map(m => m.uid),
+        selectedCategory: store.state.selectedCategory
+      };
+    });
+    assert.equal(afterEscape.open, false, 'Pressing Escape must close the mobile Admin Drawer');
+    assert.equal(afterEscape.overlayActive, false);
+    assert.equal(afterEscape.focusedId, 'adminPanelBtn');
+    assert.deepEqual(afterEscape.adminSelectionUids, ['0001', 'series:dark']);
+    assert.equal(afterEscape.selectedCategory, 'Sci-Fi');
+
+    // Restore desktop viewport and expand Admin Panel
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.waitForTimeout(100);
+    const isCollapsed = await page.evaluate(() => document.querySelector('#adminPanel').classList.contains('collapsed'));
+    if (isCollapsed) await page.click('#adminPanelBtn');
+    await page.waitForFunction(() => !document.querySelector('#adminPanel').classList.contains('collapsed'));
+  });
+});
+
+// ─── Phase 5, Step 5 — Admin Panel Structure, Scrolling & Role Isolation ─────
+
+describe('P5-Step5 — Admin Panel Structure, Scrolling, Incremental Updates & Role Isolation', () => {
+  let browser, stub, context, page;
+
+  const s5Catalog = Array.from({ length: 6 }, (_, i) => {
+    const id = String(i + 1).padStart(4, '0');
+    return {
+      uid: id,
+      id,
+      title: `Catalog Movie ${i + 1}`,
+      year: 2018 + i,
+      genres: ['Action', 'Sci-Fi'],
+      type: 'Movie',
+      poster: `/api/poster/${id}`,
+      imdbRating: 8.1,
+      plotSummary: null
+    };
+  });
+
+  const s5Games = [
+    { uid: 'game:elden ring', title: 'Elden Ring', platforms: ['PS4', 'PS5'], type: 'Game', poster: '/api/game-poster/er' }
+  ];
+
+  const s5Trash = Array.from({ length: 5 }, (_, i) => ({
+    id: String(500 + i),
+    uid: `090${i}`,
+    title: `Deleted Film ${i + 1}`,
+    type: 'Movie',
+    originalPaths: [`Movies/Action/090${i}- Deleted ${i + 1}.jpg`],
+    deletedBy: 'admin',
+    deletedAt: new Date(Date.UTC(2026, 8, i + 1, 10, 0, 0)).toISOString()
+  }));
+
+  const s5Orders = Array.from({ length: 4 }, (_, i) => ({
+    id: `order-s5-${i + 1}`,
+    number: i + 1,
+    status: i === 0 ? 'new' : i === 1 ? 'preparing' : 'done',
+    createdAt: new Date(Date.UTC(2026, 8, 10 + i, 12, 0, 0)).toISOString(),
+    createdBy: 'admin',
+    movies: [s5Catalog[0], s5Catalog[1]]
+  }));
+
+  async function loginAsAdmin() {
+    const alreadyAdmin = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return store.state.role === 'admin';
+    });
+    if (alreadyAdmin) return;
+    await page.click('#loginBtn');
+    await page.waitForSelector('login-modal.open #username', { state: 'visible', timeout: 5000 });
+    await page.fill('#username', 'admin');
+    await page.fill('#password', 'password123');
+    await page.click('#submitBtn');
+    await page.waitForSelector('#adminPanel:not(.hidden)', { timeout: 5000 });
+  }
+
+  async function logoutToCustomer() {
+    const isAdmin = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return store.state.role === 'admin';
+    });
+    if (!isAdmin) return;
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store.logout();
+    });
+    await page.waitForSelector('#adminPanel.hidden', { state: 'attached', timeout: 5000 });
+  }
+
+  before(async () => {
+    browser = await chromium.launch();
+    stub = await startUIStub(s5Catalog, { games: s5Games, trash: s5Trash });
+    context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    page = await context.newPage();
+    await page.goto(`http://localhost:${stub.port}/`);
+    await page.waitForFunction(() => document.querySelectorAll('movie-card').length >= 6);
+  });
+
+  after(async () => {
+    if (page) await page.close().catch(() => {});
+    if (context) await context.close().catch(() => {});
+    if (stub) await stub.close();
+    if (browser) await browser.close();
+  });
+
+  it('P5-S5-1: Scroll & Reachability — single scroll container, logical section order, no crushed list, sticky header, desktop 1280x720 and mobile 375x667', async () => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await loginAsAdmin();
+    await page.waitForSelector('#trashList .admin-trash-item', { timeout: 5000 });
+
+    // Seed 5 live selected items and 4 saved orders alongside 5 trash entries
+    await page.evaluate(async ({ movies, orders }) => {
+      const { store } = await import('/js/store.js');
+      store._set({
+        adminSelectionUpdatedAt: Date.now(),
+        adminSelection: movies,
+        orders
+      });
+    }, { movies: s5Catalog.slice(0, 5), orders: s5Orders });
+
+    await page.waitForFunction(() =>
+      document.querySelectorAll('#adminSelectionList .admin-selection-item').length === 5 &&
+      document.querySelectorAll('#orderList .order-card').length === 4
+    );
+
+    const desktopLayout = await page.evaluate(() => {
+      const host = document.querySelector('#adminPanel');
+      const panel = host.querySelector('.admin-panel');
+      const header = panel.querySelector('.admin-panel-header');
+      const selectionSection = panel.querySelector('.admin-selection-section');
+      const selectionList = panel.querySelector('#adminSelectionList');
+      const toolsSection = panel.querySelector('.admin-panel-add-movie');
+      const addBtn = panel.querySelector('#addMovieBtn');
+      const pwBtn = panel.querySelector('#changePasswordBtn');
+      const orderPanel = panel.querySelector('order-panel');
+      const orderList = panel.querySelector('#orderList');
+      const trashSection = panel.querySelector('.admin-trash');
+      const trashList = panel.querySelector('#trashList');
+
+      const hostStyle = getComputedStyle(host);
+      const panelStyle = getComputedStyle(panel);
+      const selListStyle = getComputedStyle(selectionList);
+      const trashListStyle = getComputedStyle(trashList);
+      const orderListStyle = getComputedStyle(orderList);
+
+      // Verify logical DOM order via vertical positions
+      const selTop = selectionSection.getBoundingClientRect().top;
+      const toolsTop = toolsSection.getBoundingClientRect().top;
+      const ordersTop = orderPanel.getBoundingClientRect().top;
+      const trashTop = trashSection.getBoundingClientRect().top;
+
+      const addRect = addBtn.getBoundingClientRect();
+      const pwRect = pwBtn.getBoundingClientRect();
+      const btnGap = Math.round(pwRect.top - addRect.bottom);
+
+      // Scroll to bottom of .admin-panel and verify sticky header + trash reachability
+      panel.scrollTop = panel.scrollHeight;
+      const scrolledTop = panel.scrollTop;
+      const headerAfterScroll = header.getBoundingClientRect();
+      const panelRect = panel.getBoundingClientRect();
+      const lastTrashRect = trashList.lastElementChild.getBoundingClientRect();
+
+      // Reset scroll for clean subsequent assertions
+      panel.scrollTop = 0;
+
+      return {
+        borderInlineEndWidth: parseFloat(hostStyle.borderInlineEndWidth),
+        borderInlineStartWidth: parseFloat(hostStyle.borderInlineStartWidth),
+        panelOverflowY: panelStyle.overflowY,
+        selListOverflowY: selListStyle.overflowY,
+        trashListOverflowY: trashListStyle.overflowY,
+        orderListOverflowY: orderListStyle.overflowY,
+        selListHeight: Math.round(selectionList.getBoundingClientRect().height),
+        orderLogical: selTop < toolsTop && toolsTop < ordersTop && ordersTop < trashTop,
+        btnGap,
+        horizontalOverflow: panel.scrollWidth > panel.clientWidth + 1,
+        scrollable: panel.scrollHeight > panel.clientHeight,
+        scrolledTop,
+        stickyHeaderPinned: Math.abs(headerAfterScroll.top - panelRect.top) <= 2,
+        lastTrashReachable: lastTrashRect.bottom <= panelRect.bottom + 2 && lastTrashRect.top >= panelRect.top
+      };
+    });
+
+    assert.ok(desktopLayout.borderInlineEndWidth >= 1, 'Desktop Admin Panel must have an inner seam border (border-inline-end)');
+    assert.equal(desktopLayout.borderInlineStartWidth, 0, 'Desktop Admin Panel must not draw a border on the outer viewport edge');
+    assert.ok(['auto', 'scroll'].includes(desktopLayout.panelOverflowY), '.admin-panel must be the single vertical scroll container');
+    assert.equal(desktopLayout.selListOverflowY, 'visible', '#adminSelectionList must not create a nested scroll trap');
+    assert.equal(desktopLayout.trashListOverflowY, 'visible', '#trashList must not create a nested scroll trap');
+    assert.equal(desktopLayout.orderListOverflowY, 'visible', '#orderList must not create a nested scroll trap');
+    assert.ok(desktopLayout.selListHeight > 220, `Selection list with 5 items must not be crushed to 100px, got ${desktopLayout.selListHeight}px`);
+    assert.equal(desktopLayout.orderLogical, true, 'Sections must appear in order: Customer Selection -> Admin Tools -> Saved Orders -> Trash');
+    assert.ok(desktopLayout.btnGap >= 4, `Add and Change Password buttons must have a visible vertical gap, got ${desktopLayout.btnGap}px`);
+    assert.equal(desktopLayout.horizontalOverflow, false, 'Desktop Admin Panel must have no horizontal overflow');
+    assert.equal(desktopLayout.scrollable, true, 'Populated Admin Panel should scroll vertically at 1280x720');
+    assert.ok(desktopLayout.scrolledTop > 0, 'Admin Panel must scroll down smoothly');
+    assert.equal(desktopLayout.stickyHeaderPinned, true, 'Sticky Admin Panel header must stay pinned while scrolling');
+    assert.equal(desktopLayout.lastTrashReachable, true, 'Last Trash item must be reachable by scrolling .admin-panel');
+
+    // Verify collapsed desktop Admin Panel removes seam border
+    await page.click('#closeAdminPanel');
+    await page.waitForFunction(() => document.querySelector('#adminPanel').classList.contains('collapsed'));
+    const collapsedBorder = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#adminPanel')).borderInlineEndWidth));
+    assert.equal(collapsedBorder, 0, 'Collapsed desktop Admin Panel must not retain a seam border');
+
+    // Mobile viewport 375x667: open Admin Drawer and verify single-scroll reachability & no horizontal overflow
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.waitForTimeout(100);
+    await page.click('#adminPanelBtn');
+    await page.waitForFunction(() => document.querySelector('#adminPanel').classList.contains('open'));
+
+    const mobileLayout = await page.evaluate(() => {
+      const host = document.querySelector('#adminPanel');
+      const panel = host.querySelector('.admin-panel');
+      const header = panel.querySelector('.admin-panel-header');
+      const selectionList = panel.querySelector('#adminSelectionList');
+      const trashList = panel.querySelector('#trashList');
+      const hostWidth = Math.round(host.getBoundingClientRect().width);
+
+      panel.scrollTop = panel.scrollHeight;
+      const scrolledTop = panel.scrollTop;
+      const panelRect = panel.getBoundingClientRect();
+      const headerRect = header.getBoundingClientRect();
+      const lastTrashRect = trashList.lastElementChild.getBoundingClientRect();
+      panel.scrollTop = 0;
+
+      return {
+        hostWidth,
+        maxExpectedWidth: Math.min(340, Math.round(window.innerWidth * 0.88) + 2),
+        selListHeight: Math.round(selectionList.getBoundingClientRect().height),
+        horizontalOverflow: panel.scrollWidth > panel.clientWidth + 1,
+        scrolledTop,
+        stickyHeaderPinned: Math.abs(headerRect.top - panelRect.top) <= 2,
+        lastTrashReachable: lastTrashRect.bottom <= panelRect.bottom + 2 && lastTrashRect.top >= panelRect.top
+      };
+    });
+
+    assert.ok(mobileLayout.hostWidth >= 280 && mobileLayout.hostWidth <= mobileLayout.maxExpectedWidth,
+      `Mobile Admin Drawer width must stay within responsive drawer bounds even after desktop collapse, got ${mobileLayout.hostWidth}px`);
+    assert.ok(mobileLayout.selListHeight > 220, `Mobile selection list must not be crushed, got ${mobileLayout.selListHeight}px`);
+    assert.equal(mobileLayout.horizontalOverflow, false, 'Mobile Admin Drawer must have no horizontal overflow');
+    assert.ok(mobileLayout.scrolledTop > 0, 'Mobile Admin Drawer must scroll vertically');
+    assert.equal(mobileLayout.stickyHeaderPinned, true, 'Mobile Admin Drawer sticky header must stay pinned');
+    assert.equal(mobileLayout.lastTrashReachable, true, 'Mobile Admin Drawer must reach bottom Trash items');
+
+    // Close mobile drawer and restore desktop
+    await page.click('#closeAdminPanel');
+    await page.waitForFunction(() => !document.querySelector('#adminPanel').classList.contains('open'));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForTimeout(100);
+    const stillCollapsed = await page.evaluate(() => document.querySelector('#adminPanel').classList.contains('collapsed'));
+    if (stillCollapsed) await page.click('#adminPanelBtn');
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('#adminPanel');
+      return !panel.classList.contains('collapsed') && Math.round(panel.getBoundingClientRect().width) === 320;
+    });
+  });
+
+  it('P5-S5-2: DOM ID Uniqueness — #selectionList/#selectionCount belong solely to <selection-sidebar>; Admin uses #adminSelectionList/#adminSelectionCount', async () => {
+    await loginAsAdmin();
+
+    const idCheck = await page.evaluate(() => {
+      const selLists = Array.from(document.querySelectorAll('#selectionList'));
+      const selCounts = Array.from(document.querySelectorAll('#selectionCount'));
+      const adminLists = Array.from(document.querySelectorAll('#adminSelectionList'));
+      const adminCounts = Array.from(document.querySelectorAll('#adminSelectionCount'));
+      return {
+        selListCount: selLists.length,
+        selListOwner: selLists[0]?.closest('selection-sidebar, admin-panel')?.tagName || null,
+        selCountCount: selCounts.length,
+        selCountOwner: selCounts[0]?.closest('selection-sidebar, admin-panel')?.tagName || null,
+        adminListCount: adminLists.length,
+        adminListOwner: adminLists[0]?.closest('selection-sidebar, admin-panel')?.tagName || null,
+        adminCountCount: adminCounts.length,
+        adminCountOwner: adminCounts[0]?.closest('selection-sidebar, admin-panel')?.tagName || null,
+        adminCountText: adminCounts[0]?.textContent?.trim(),
+        saveDisabled: document.querySelector('#saveOrderBtn')?.disabled,
+        clearDisabled: document.querySelector('#clearBtn')?.disabled
+      };
+    });
+
+    assert.equal(idCheck.selListCount, 1, 'Exactly one #selectionList must exist in DOM');
+    assert.equal(idCheck.selListOwner, 'SELECTION-SIDEBAR');
+    assert.equal(idCheck.selCountCount, 1, 'Exactly one #selectionCount must exist in DOM');
+    assert.equal(idCheck.selCountOwner, 'SELECTION-SIDEBAR');
+    assert.equal(idCheck.adminListCount, 1, 'Exactly one #adminSelectionList must exist in DOM');
+    assert.equal(idCheck.adminListOwner, 'ADMIN-PANEL');
+    assert.equal(idCheck.adminCountCount, 1, 'Exactly one #adminSelectionCount must exist in DOM');
+    assert.equal(idCheck.adminCountOwner, 'ADMIN-PANEL');
+    assert.equal(idCheck.adminCountText, '5');
+    assert.equal(idCheck.saveDisabled, false);
+    assert.equal(idCheck.clearDisabled, false);
+  });
+
+  it('P5-S5-3: Incremental Live Selection Updates — preserves DOM node identity & scrollTop, patches metadata, handles broken poster fallback & empty state', async () => {
+    await loginAsAdmin();
+
+    const brokenRoute = async (route) => {
+      await route.fulfill({ status: 404, body: 'Not Found' });
+    };
+    await page.route('**/api/poster/broken-*', brokenRoute);
+
+    try {
+      // Seed 3 initial items
+      await page.evaluate(async (items) => {
+        const { store } = await import('/js/store.js');
+        store._set({ adminSelectionUpdatedAt: Date.now(), adminSelection: items });
+      }, [s5Catalog[0], s5Catalog[1], s5Catalog[2]]);
+
+      await page.waitForFunction(() => document.querySelectorAll('#adminSelectionList .admin-selection-item').length === 3);
+
+      // Capture DOM node references and scroll partway down .admin-panel
+      const beforeScroll = await page.evaluate(() => {
+        const panel = document.querySelector('#adminPanel .admin-panel');
+        panel.scrollTop = 140;
+        window.__row1 = document.querySelector('#adminSelectionList .admin-selection-item[data-uid="0001"]');
+        window.__row2 = document.querySelector('#adminSelectionList .admin-selection-item[data-uid="0002"]');
+        return panel.scrollTop;
+      });
+      assert.ok(beforeScroll >= 100, `Precondition: .admin-panel must be scrolled, got ${beforeScroll}`);
+
+      // Add a valid 4th item, remove 0003, keep 0001 unchanged, and mutate 0002 metadata
+      const updated0002 = { ...s5Catalog[1], title: 'Interstellar Revised', year: 2025, id: '9992', type: 'Series' };
+      await page.evaluate(async (items) => {
+        const { store } = await import('/js/store.js');
+        store._set({ adminSelectionUpdatedAt: Date.now(), adminSelection: items });
+      }, [s5Catalog[0], updated0002, s5Catalog[3]]);
+
+      await page.waitForFunction(() =>
+        document.querySelector('#adminSelectionList .admin-selection-item[data-uid="0004"]') &&
+        !document.querySelector('#adminSelectionList .admin-selection-item[data-uid="0003"]')
+      );
+
+      const afterPatch = await page.evaluate(() => {
+        const panel = document.querySelector('#adminPanel .admin-panel');
+        const rows = Array.from(document.querySelectorAll('#adminSelectionList .admin-selection-item'));
+        const row1 = document.querySelector('#adminSelectionList .admin-selection-item[data-uid="0001"]');
+        const row2 = document.querySelector('#adminSelectionList .admin-selection-item[data-uid="0002"]');
+        return {
+          uids: rows.map(r => r.dataset.uid),
+          row1SameNode: row1 === window.__row1,
+          row2SameNode: row2 === window.__row2,
+          row2Title: row2?.querySelector('.admin-selection-title')?.textContent?.trim(),
+          row2Meta: row2?.querySelector('.admin-selection-meta')?.textContent?.trim(),
+          row2Id: row2?.querySelector('.admin-selection-id')?.textContent?.trim(),
+          scrollTop: panel.scrollTop,
+          countText: document.querySelector('#adminSelectionCount')?.textContent?.trim()
+        };
+      });
+
+      assert.deepEqual(afterPatch.uids, ['0001', '0002', '0004'], 'Order and membership must match updated selection');
+      assert.equal(afterPatch.row1SameNode, true, 'Unaffected row 0001 must retain exact DOM node identity');
+      assert.equal(afterPatch.row2SameNode, true, 'Metadata-updated row 0002 must patch in place without node replacement');
+      assert.equal(afterPatch.row2Title, 'Interstellar Revised');
+      assert.ok(afterPatch.row2Meta.includes('2025') && afterPatch.row2Meta.includes('Series'),
+        `Updated meta must reflect year/type change, got "${afterPatch.row2Meta}"`);
+      assert.equal(afterPatch.row2Id, '#9992');
+      assert.ok(Math.abs(afterPatch.scrollTop - beforeScroll) <= 2,
+        `Admin panel scrollTop must be preserved across live selection updates (${beforeScroll} -> ${afterPatch.scrollTop})`);
+      assert.equal(afterPatch.countText, '3');
+
+      // Insert a dynamically added Game item with a broken poster -> delegated error handler must hide poster
+      const brokenItem = {
+        uid: 'game:broken',
+        id: null,
+        title: 'Broken Poster Game',
+        type: 'Game',
+        platforms: ['PS5'],
+        poster: '/api/poster/broken-404'
+      };
+      await page.evaluate(async (items) => {
+        const { store } = await import('/js/store.js');
+        store._set({ adminSelectionUpdatedAt: Date.now(), adminSelection: items });
+      }, [s5Catalog[0], updated0002, brokenItem]);
+
+      await page.waitForFunction(() => {
+        const img = document.querySelector('#adminSelectionList .admin-selection-item[data-uid="game:broken"] .admin-selection-poster');
+        return img && img.style.display === 'none';
+      }, null, { timeout: 5000 });
+
+      const afterBroken = await page.evaluate(() => {
+        const rowBroken = document.querySelector('#adminSelectionList .admin-selection-item[data-uid="game:broken"]');
+        return {
+          brokenMeta: rowBroken?.querySelector('.admin-selection-meta')?.textContent?.trim(),
+          brokenPosterDisplay: rowBroken?.querySelector('.admin-selection-poster')?.style.display,
+          row1SameNode: document.querySelector('#adminSelectionList .admin-selection-item[data-uid="0001"]') === window.__row1
+        };
+      });
+      assert.equal(afterBroken.brokenMeta, 'PS5');
+      assert.equal(afterBroken.brokenPosterDisplay, 'none', 'Dynamically inserted broken poster must hide via delegated error handler');
+      assert.equal(afterBroken.row1SameNode, true, 'Unaffected row 0001 must still retain DOM node identity');
+
+      // Update Game platforms & replace broken poster with valid poster -> poster must become visible again
+      const fixedItem = { ...brokenItem, platforms: ['PS4', 'PS5'], poster: '/api/poster/0004' };
+      await page.evaluate(async (items) => {
+        const { store } = await import('/js/store.js');
+        store._set({ adminSelectionUpdatedAt: Date.now(), adminSelection: items });
+      }, [s5Catalog[0], updated0002, fixedItem]);
+
+      await page.waitForFunction(() => {
+        const meta = document.querySelector('#adminSelectionList .admin-selection-item[data-uid="game:broken"] .admin-selection-meta');
+        return meta && meta.textContent.includes('PS4') && meta.textContent.includes('PS5');
+      });
+
+      const afterFix = await page.evaluate(() => {
+        const img = document.querySelector('#adminSelectionList .admin-selection-item[data-uid="game:broken"] .admin-selection-poster');
+        return { posterDisplay: img?.style.display, posterSrc: img?.getAttribute('src') };
+      });
+      assert.equal(afterFix.posterSrc, '/api/poster/0004');
+      assert.notEqual(afterFix.posterDisplay, 'none', 'Updating poster src to a valid image must restore poster visibility');
+
+      // Empty selection renders .admin-empty and disables Save/Clear buttons
+      await page.evaluate(async () => {
+        const { store } = await import('/js/store.js');
+        store._set({ adminSelectionUpdatedAt: Date.now(), adminSelection: [] });
+      });
+      await page.waitForSelector('#adminSelectionList .admin-empty', { timeout: 5000 });
+
+      const emptyState = await page.evaluate(() => ({
+        rows: document.querySelectorAll('#adminSelectionList .admin-selection-item').length,
+        hasEmpty: Boolean(document.querySelector('#adminSelectionList .admin-empty')),
+        countText: document.querySelector('#adminSelectionCount')?.textContent?.trim(),
+        saveDisabled: document.querySelector('#saveOrderBtn')?.disabled,
+        clearDisabled: document.querySelector('#clearBtn')?.disabled
+      }));
+      assert.equal(emptyState.rows, 0);
+      assert.equal(emptyState.hasEmpty, true);
+      assert.equal(emptyState.countText, '0');
+      assert.equal(emptyState.saveDisabled, true);
+      assert.equal(emptyState.clearDisabled, true);
+    } finally {
+      await page.unroute('**/api/poster/broken-*', brokenRoute);
+    }
+  });
+
+  it('P5-S5-4: Admin Shortcut Isolation — Ctrl+B toggles Admin Drawer without mutating selectionSidebarOpen; Ctrl+Shift+C does not copy customer selection in Admin mode', async () => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await logoutToCustomer();
+
+    // Spy on store.copySelectedIds and select 1 customer item
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store.clearSelection();
+      store.select('0001');
+      if (!store.state.selectionSidebarOpen) store.toggleSelectionSidebar();
+      window.__copyCalls = 0;
+      window.__origCopy = store.copySelectedIds.bind(store);
+      store.copySelectedIds = () => { window.__copyCalls += 1; };
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#selectionList .selection-item').length === 1);
+
+    try {
+      // Customer Ctrl+Shift+C works
+      await page.keyboard.press('Control+Shift+C');
+      await page.waitForTimeout(50);
+      assert.equal(await page.evaluate(() => window.__copyCalls), 1, 'Customer Ctrl+Shift+C must still invoke copySelectedIds');
+
+      // Customer Ctrl+B toggles selectionSidebarOpen
+      await page.keyboard.press('Control+b');
+      await page.waitForFunction(async () => !(await import('/js/store.js')).store.state.selectionSidebarOpen);
+      await page.keyboard.press('Control+b');
+      await page.waitForFunction(async () => (await import('/js/store.js')).store.state.selectionSidebarOpen);
+
+      // Switch to Admin mode with selectionSidebarOpen === true
+      await loginAsAdmin();
+
+      // Desktop Admin Ctrl+B collapses and re-expands #adminPanel without mutating selectionSidebarOpen
+      await page.keyboard.press('Control+b');
+      await page.waitForFunction(() => document.querySelector('#adminPanel').classList.contains('collapsed'));
+      let sidebarOpen = await page.evaluate(async () => (await import('/js/store.js')).store.state.selectionSidebarOpen);
+      assert.equal(sidebarOpen, true, 'Admin desktop Ctrl+B must not mutate customer selectionSidebarOpen');
+
+      await page.keyboard.press('Control+b');
+      await page.waitForFunction(() => !document.querySelector('#adminPanel').classList.contains('collapsed'));
+      sidebarOpen = await page.evaluate(async () => (await import('/js/store.js')).store.state.selectionSidebarOpen);
+      assert.equal(sidebarOpen, true, 'Admin desktop Ctrl+B reopen must not mutate customer selectionSidebarOpen');
+
+      // Admin Ctrl+Shift+C must NOT copy stale customer selectedMovies
+      await page.keyboard.press('Control+Shift+C');
+      await page.waitForTimeout(50);
+      assert.equal(await page.evaluate(() => window.__copyCalls), 1, 'Admin Ctrl+Shift+C must not copy stale customer selections');
+
+      // Mobile Admin Ctrl+B opens and closes mobile Admin Drawer without mutating selectionSidebarOpen
+      await page.setViewportSize({ width: 375, height: 667 });
+      await page.waitForTimeout(100);
+
+      await page.keyboard.press('Control+b');
+      await page.waitForFunction(() => document.querySelector('#adminPanel').classList.contains('open'));
+      sidebarOpen = await page.evaluate(async () => (await import('/js/store.js')).store.state.selectionSidebarOpen);
+      assert.equal(sidebarOpen, true, 'Admin mobile Ctrl+B open must not mutate customer selectionSidebarOpen');
+
+      await page.keyboard.press('Control+b');
+      await page.waitForFunction(() => !document.querySelector('#adminPanel').classList.contains('open'));
+      sidebarOpen = await page.evaluate(async () => (await import('/js/store.js')).store.state.selectionSidebarOpen);
+      assert.equal(sidebarOpen, true, 'Admin mobile Ctrl+B close must not mutate customer selectionSidebarOpen');
+
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.waitForTimeout(100);
+    } finally {
+      await page.evaluate(async () => {
+        const { store } = await import('/js/store.js');
+        if (window.__origCopy) store.copySelectedIds = window.__origCopy;
+      });
+    }
+  });
+
+  it('P5-S5-5: Subscriber & Role Isolation — adminSelection updates do not recreate #loginBtn children; role/mediaMode/scanning updates still work', async () => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await loginAsAdmin();
+
+    // Capture exact DOM reference inside #loginBtn
+    await page.evaluate(() => {
+      window.__loginSpan = document.querySelector('#loginBtn span');
+      window.__loginSvg = document.querySelector('#loginBtn svg');
+    });
+
+    // Trigger live adminSelection updates
+    await page.evaluate(async (items) => {
+      const { store } = await import('/js/store.js');
+      store._set({ adminSelectionUpdatedAt: Date.now(), adminSelection: [items[0]] });
+    }, s5Catalog);
+    await page.waitForFunction(() => document.querySelector('#selectionBadge')?.textContent?.trim() === '1');
+
+    await page.evaluate(async (items) => {
+      const { store } = await import('/js/store.js');
+      store._set({ adminSelectionUpdatedAt: Date.now(), adminSelection: [items[0], items[1]] });
+    }, s5Catalog);
+    await page.waitForFunction(() => document.querySelector('#selectionBadge')?.textContent?.trim() === '2');
+
+    const loginPreserved = await page.evaluate(() => ({
+      spanSame: document.querySelector('#loginBtn span') === window.__loginSpan,
+      svgSame: document.querySelector('#loginBtn svg') === window.__loginSvg,
+      badgeText: document.querySelector('#selectionBadge')?.textContent?.trim()
+    }));
+    assert.equal(loginPreserved.spanSame, true, 'adminSelection updates must not recreate #loginBtn <span>');
+    assert.equal(loginPreserved.svgSame, true, 'adminSelection updates must not recreate #loginBtn <svg>');
+    assert.equal(loginPreserved.badgeText, '2');
+
+    // Verify mediaMode updates still update shell and Admin button label
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      await store.setMediaMode('games');
+    });
+    await page.waitForFunction(() => document.documentElement.getAttribute('data-gaming') === 'true');
+    assert.equal(await page.evaluate(() => document.querySelector('#addMovieBtnLabel')?.textContent?.trim()), 'افزودن بازی');
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      await store.setMediaMode('movies');
+    });
+    await page.waitForFunction(() => document.documentElement.getAttribute('data-gaming') === 'false');
+    assert.equal(await page.evaluate(() => document.querySelector('#addMovieBtnLabel')?.textContent?.trim()), 'افزودن فیلم');
+
+    // Verify scanning updates still toggle #syncIndicator
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store._set({ scanning: true });
+    });
+    await page.waitForFunction(() => !document.querySelector('#syncIndicator')?.classList.contains('hidden'));
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store._set({ scanning: false });
+    });
+    await page.waitForFunction(() => document.querySelector('#syncIndicator')?.classList.contains('hidden'));
+
+    // Verify Admin -> Customer -> Admin role transitions update full shell cleanly
+    await logoutToCustomer();
+    const customerShell = await page.evaluate(() => ({
+      loginText: document.querySelector('#loginBtn span')?.textContent?.trim(),
+      adminHidden: document.querySelector('#adminPanel')?.classList.contains('hidden'),
+      selHidden: document.querySelector('#selectionSidebar')?.classList.contains('hidden'),
+      adminBtnHidden: document.querySelector('#adminPanelBtn')?.classList.contains('hidden'),
+      custBtnHidden: document.querySelector('#customerSelectionBtn')?.classList.contains('hidden')
+    }));
+    assert.equal(customerShell.loginText, 'ورود مدیر');
+    assert.equal(customerShell.adminHidden, true);
+    assert.equal(customerShell.selHidden, false);
+    assert.equal(customerShell.adminBtnHidden, true);
+    assert.equal(customerShell.custBtnHidden, false);
+
+    await loginAsAdmin();
+    const adminShell = await page.evaluate(() => ({
+      loginText: document.querySelector('#loginBtn span')?.textContent?.trim(),
+      adminHidden: document.querySelector('#adminPanel')?.classList.contains('hidden'),
+      selHidden: document.querySelector('#selectionSidebar')?.classList.contains('hidden'),
+      adminBtnHidden: document.querySelector('#adminPanelBtn')?.classList.contains('hidden'),
+      custBtnHidden: document.querySelector('#customerSelectionBtn')?.classList.contains('hidden')
+    }));
+    assert.equal(adminShell.loginText, 'خروج مدیر');
+    assert.equal(adminShell.adminHidden, false);
+    assert.equal(adminShell.selHidden, true);
+    assert.equal(adminShell.adminBtnHidden, false);
+    assert.equal(adminShell.custBtnHidden, true);
+  });
+
+  it('P5-S5-6: Admin Card & Resize Isolation — Admin cards never inherit customer .selected/aria-pressed; Admin resize preserves customer sidebar state & Step 4 drawer behavior', async () => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await logoutToCustomer();
+
+    // Prepopulate customer selection and keep customer sidebar open
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store.clearSelection();
+      store.select('0001');
+      store.select('0002');
+      if (!store.state.selectionSidebarOpen) store.toggleSelectionSidebar();
+    });
+    await page.waitForFunction(() => document.querySelectorAll('movie-card.selected').length === 2);
+
+    const customerCards = await page.evaluate(() => ({
+      selectedCount: document.querySelectorAll('movie-card.selected').length,
+      pressedTrue: document.querySelectorAll('movie-card[aria-pressed="true"]').length
+    }));
+    assert.equal(customerCards.selectedCount, 2, 'Customer cards must show .selected in customer mode');
+    assert.equal(customerCards.pressedTrue, 2, 'Customer cards must show aria-pressed="true" in customer mode');
+
+    // Log in as Admin -> Admin cards must not inherit .selected or aria-pressed="true"
+    await loginAsAdmin();
+    await page.waitForFunction(() => document.querySelectorAll('movie-card [data-action="edit"]').length >= 6);
+
+    const adminCards = await page.evaluate(() => {
+      const firstCard = document.querySelector('movie-card');
+      // Also verify direct syncSelected(true) respects Admin role
+      firstCard.syncSelected(true);
+      return {
+        selectedCount: document.querySelectorAll('movie-card.selected').length,
+        pressedTrue: document.querySelectorAll('movie-card[aria-pressed="true"]').length,
+        editButtons: document.querySelectorAll('movie-card [data-action="edit"]').length
+      };
+    });
+    assert.equal(adminCards.selectedCount, 0, 'Admin cards must not inherit customer .selected class');
+    assert.equal(adminCards.pressedTrue, 0, 'Admin cards must not inherit customer aria-pressed="true"');
+    assert.ok(adminCards.editButtons >= 6, 'Admin edit buttons must remain intact');
+
+    // Resize across 900px while logged in as Admin -> selectionSidebarOpen must remain untouched
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.waitForTimeout(100);
+    await page.click('#adminPanelBtn');
+    await page.waitForFunction(() => document.querySelector('#adminPanel').classList.contains('open'));
+    await page.click('#closeAdminPanel');
+    await page.waitForFunction(() => !document.querySelector('#adminPanel').classList.contains('open'));
+
+    const sidebarAfterAdminResize = await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      return store.state.selectionSidebarOpen;
+    });
+    assert.equal(sidebarAfterAdminResize, true, 'Admin viewport resize and mobile drawer open/close must not mutate customer selectionSidebarOpen');
+
+    // Return to desktop -> Step 4 Admin Panel remains operational
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForTimeout(100);
+    const adminBackDesktop = await page.evaluate(() => ({
+      hidden: document.querySelector('#adminPanel').classList.contains('hidden'),
+      open: document.querySelector('#adminPanel').classList.contains('open'),
+      overlayActive: document.querySelector('#overlay').classList.contains('active')
+    }));
+    assert.equal(adminBackDesktop.hidden, false);
+    assert.equal(adminBackDesktop.open, false);
+    assert.equal(adminBackDesktop.overlayActive, false);
+
+    // Log out -> customer selection styling restores and customer narrow resize still closes selectionSidebarOpen
+    await logoutToCustomer();
+    await page.waitForFunction(() => document.querySelectorAll('movie-card.selected').length === 2);
+
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.waitForFunction(async () => !(await import('/js/store.js')).store.state.selectionSidebarOpen);
+    const customerSidebarAfterResize = await page.evaluate(async () => (await import('/js/store.js')).store.state.selectionSidebarOpen);
+    assert.equal(customerSidebarAfterResize, false, 'Customer-mode narrow resize must still collapse selectionSidebarOpen');
+  });
+});
+
+
+
+
 

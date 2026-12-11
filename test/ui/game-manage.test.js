@@ -56,7 +56,7 @@ describe('P6c E4 - games add/edit/delete/restore UI', { skip: skipIfNoBrowser() 
       if (edit && !edit.classList.contains('hidden') && typeof edit.hide === 'function') edit.hide();
     });
     await page.click('#addMovieBtn');
-    await page.waitForSelector('add-modal #addModal', { state: 'visible', timeout: 5000 });
+    await page.waitForSelector('add-modal #addModalDialog', { state: 'visible', timeout: 5000 });
   }
 
   async function closeAdd() {
@@ -81,7 +81,7 @@ describe('P6c E4 - games add/edit/delete/restore UI', { skip: skipIfNoBrowser() 
     }, title);
     assert.equal(clicked, 'ok',
       `edit button must be present on the "${title}" game card (got: ${clicked})`);
-    await page.waitForSelector('edit-modal #editModal', { state: 'visible', timeout: 5000 });
+    await page.waitForSelector('edit-modal #editModalDialog', { state: 'visible', timeout: 5000 });
   }
 
   before(async () => {
@@ -219,7 +219,7 @@ describe('P6c E4 - games add/edit/delete/restore UI', { skip: skipIfNoBrowser() 
     assert.ok(msg.includes('Hades'), `duplicate warning must name the existing game: ${msg}`);
     assert.equal(gameReqs().length, before, 'no POST before the warning is answered');
 
-    await page.click('confirm-modal #cancelBtn');
+    await page.click('confirm-modal #confirmCancelBtn');
     await page.waitForFunction(() =>
       !document.querySelector('confirm-modal')?.classList.contains('open'), null, { timeout: 5000 });
     const stillOpen = await page.evaluate(() =>

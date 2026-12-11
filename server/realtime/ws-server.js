@@ -47,6 +47,25 @@ const WS_MAX_PAYLOAD = 256 * 1024;       // 256 KB
 const SELECTION_MAX_ITEMS = 500;          // max movies in a selection
 const RATE_LIMIT_MSGS = 30;              // max messages per second
 const RATE_LIMIT_WINDOW_MS = 1000;
+const VALID_PLATFORMS = ['PS4', 'PS5'];
+
+function sanitizeGamePlatforms(platforms) {
+  if (!Array.isArray(platforms)) return [];
+  const set = new Set();
+  for (const p of platforms) {
+    if (typeof p === 'string' && VALID_PLATFORMS.includes(p)) {
+      set.add(p);
+    }
+  }
+  return VALID_PLATFORMS.filter(p => set.has(p));
+}
+
+function toPublicCatalogItem(found) {
+  if (!found) return null;
+  return found.type === 'Game'
+    ? CatalogIndexer.toPublicGame(found)
+    : CatalogIndexer.toPublicMovie(found);
+}
 
 class WebSocketServer {
   /**
@@ -390,25 +409,31 @@ class WebSocketServer {
       movies = payload.movies
         .filter(item => item && typeof item === 'object' && typeof item.uid === 'string')
         .slice(0, SELECTION_MAX_ITEMS)
-        .map(item => {
-          const found = this._indexer.getByUid(item.uid);
-          return found ? CatalogIndexer.toPublicMovie(found) : null;
-        })
+        .map(item => toPublicCatalogItem(this._indexer.getByUid(item.uid)))
         .filter(Boolean);
     } else {
       // Fallback for tests without indexer: keep basic shape, cap size
       movies = payload.movies
         .filter(item => item && typeof item === 'object' && typeof item.uid === 'string')
         .slice(0, SELECTION_MAX_ITEMS)
-        .map(item => ({
-          uid: item.uid,
-          id: item.id || null,
-          title: item.title || '',
-          year: item.year || null,
-          genres: Array.isArray(item.genres) ? item.genres : [],
-          type: item.type || 'Movie',
-          poster: item.poster || null
-        }));
+        .map(item => {
+          const entry = {
+            uid: item.uid,
+            id: item.id || null,
+            title: item.title || '',
+            year: item.year || null,
+            genres: Array.isArray(item.genres) ? item.genres : [],
+            type: item.type || 'Movie',
+            poster: item.poster || null
+          };
+          if (entry.type === 'Game') {
+            const platforms = sanitizeGamePlatforms(item.platforms);
+            if (platforms.length > 0) {
+              entry.platforms = platforms;
+            }
+          }
+          return entry;
+        });
     }
 
     this._activeCustomerSelection = {
@@ -492,10 +517,7 @@ class WebSocketServer {
       movies = payload.movies
         .filter(item => item && typeof item === 'object' && typeof item.uid === 'string')
         .slice(0, SELECTION_MAX_ITEMS)
-        .map(item => {
-          const found = this._indexer.getByUid(item.uid);
-          return found ? CatalogIndexer.toPublicMovie(found) : null;
-        })
+        .map(item => toPublicCatalogItem(this._indexer.getByUid(item.uid)))
         .filter(Boolean);
     } else {
       movies = payload.movies

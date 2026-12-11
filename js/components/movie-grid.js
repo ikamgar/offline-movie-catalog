@@ -32,7 +32,16 @@ const CATEGORY_COLORS = {
   'PS5': '#003087',
 };
 
-const LIST_KEYS = ['filteredMovies', 'viewMode', 'mediaMode', 'isLoading', 'selectedCategory'];
+const LIST_KEYS = [
+  'filteredMovies',
+  'viewMode',
+  'mediaMode',
+  'isLoading',
+  'selectedCategory',
+  'searchQuery',
+  'totalMovies',
+  'totalGames'
+];
 const STATE_KEYS = [...LIST_KEYS, 'selectedMovies', 'role'];
 
 class MovieGrid extends HTMLElement {
@@ -92,13 +101,71 @@ class MovieGrid extends HTMLElement {
     const label = this._getCategoryLabel(selectedCategory);
     const color = this._getCategoryColor(selectedCategory);
     const bgColor = this._hexToRgba(color, 0.12);
+    const countText = this._getResultCountText();
+    const hasFilters = this._hasActiveFilters();
+    const isList = viewMode === 'list';
 
     this.innerHTML = `
       <div class="category-banner" id="categoryBanner" style="background:${bgColor}; border-bottom: 2px solid ${color};">
-        <span class="category-banner-name" id="categoryBannerName" style="color:${color};">${esc(label)}</span>
+        <div class="catalog-toolbar-start">
+          <span class="category-banner-dot" id="categoryBannerDot" style="background:${color};" aria-hidden="true"></span>
+          <span class="category-banner-name" id="categoryBannerName" style="color:${color};">${esc(label)}</span>
+          <span class="catalog-result-count" id="catalogResultCount">${esc(countText)}</span>
+          <button
+            type="button"
+            class="catalog-clear-filters-btn${hasFilters ? '' : ' hidden'}"
+            id="clearCatalogFiltersBtn"
+            ${hasFilters ? '' : 'hidden'}
+            aria-label="پاک کردن فیلترها و جستجو"
+            title="پاک کردن فیلترها و جستجو"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+            </svg>
+            <span>پاک کردن فیلترها</span>
+          </button>
+        </div>
+        <div class="catalog-toolbar-end">
+          <div class="view-mode-toggle" role="group" aria-label="نحوه نمایش کاتالوگ">
+            <button
+              type="button"
+              class="view-mode-btn${!isList ? ' active' : ''}"
+              data-view-mode="grid"
+              aria-pressed="${!isList ? 'true' : 'false'}"
+              aria-label="نمای شبکه‌ای"
+              title="نمای شبکه‌ای"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1"/>
+                <rect x="14" y="3" width="7" height="7" rx="1"/>
+                <rect x="14" y="14" width="7" height="7" rx="1"/>
+                <rect x="3" y="14" width="7" height="7" rx="1"/>
+              </svg>
+              <span class="view-mode-btn-label">شبکه‌ای</span>
+            </button>
+            <button
+              type="button"
+              class="view-mode-btn${isList ? ' active' : ''}"
+              data-view-mode="list"
+              aria-pressed="${isList ? 'true' : 'false'}"
+              aria-label="نمای فهرستی"
+              title="نمای فهرستی"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="8" y1="6" x2="21" y2="6"/>
+                <line x1="8" y1="12" x2="21" y2="12"/>
+                <line x1="8" y1="18" x2="21" y2="18"/>
+                <line x1="3" y1="6" x2="3.01" y2="6"/>
+                <line x1="3" y1="12" x2="3.01" y2="12"/>
+                <line x1="3" y1="18" x2="3.01" y2="18"/>
+              </svg>
+              <span class="view-mode-btn-label">فهرستی</span>
+            </button>
+          </div>
+        </div>
       </div>
       <div class="movie-grid-container" id="gridContainer">
-        <div class="movie-grid ${viewMode === 'list' ? 'list-view' : ''}" id="movieGrid">
+        <div class="movie-grid ${isList ? 'list-view' : ''}" id="movieGrid">
           ${isLoading ? this._renderLoading() : ''}
         </div>
         <div id="scrollSentinel" style="height:1px;"></div>
@@ -117,12 +184,15 @@ class MovieGrid extends HTMLElement {
 
     const sig = movies.map(m => m.uid).join('|');
     const sameList = sig === this._lastListSig &&
-      viewMode === this._lastViewMode &&
       this._cardMap.size > 0 &&
       this._cardMap.size === this._renderedCount;
 
     if (sameList) {
-      // Same visible list (e.g. catalog:changed reload) — keep DOM + scroll;
+      if (viewMode !== this._lastViewMode) {
+        this._lastViewMode = viewMode;
+        grid.className = `movie-grid ${viewMode === 'list' ? 'list-view' : ''}`;
+      }
+      // Same visible list (e.g. catalog:changed reload or viewMode toggle) — keep DOM + scroll;
       // refresh only cards whose movie data actually changed.
       for (const movie of movies) {
         const card = this._cardMap.get(movie.uid);
@@ -144,18 +214,71 @@ class MovieGrid extends HTMLElement {
     this._scrollToTop();
 
     if (!movies.length) {
-      const isGames = store.state.mediaMode === 'games';
-      grid.innerHTML = `
-        <div class="empty-state" style="grid-column: 1 / -1;">
-          <div class="empty-state-icon">${isGames ? '🎮' : '🔍'}</div>
-          <div class="empty-state-title">${isGames ? 'بازی یافت نشد' : 'فیلمی یافت نشد'}</div>
-          <div class="empty-state-text">${isGames ? 'فیلترها یا عبارت جستجو را تغییر دهید.' : 'فیلترها یا عبارت جستجو را تغییر دهید.'}</div>
-        </div>
-      `;
+      grid.innerHTML = this._renderEmptyState();
       return;
     }
 
     this._appendBatch(movies);
+  }
+
+  _renderEmptyState() {
+    const { mediaMode, totalMovies, totalGames, selectedCategory, searchQuery } = store.state;
+    const isGames = mediaMode === 'games';
+    const hasSearch = Boolean(searchQuery && searchQuery.trim());
+    const hasCategory = Boolean(selectedCategory);
+
+    let icon = isGames ? '🎮' : '🎬';
+    let title = '';
+    let description = '';
+    let actionLabel = '';
+
+    if (hasSearch) {
+      icon = '🔍';
+      title = 'نتیجه‌ای برای جستجوی شما یافت نشد';
+      if (hasCategory) {
+        const catLabel = this._getCategoryLabel(selectedCategory);
+        description = `موردی مطابق با عبارت جستجوشده در «${catLabel}» پیدا نشد.`;
+      } else {
+        description = 'موردی مطابق با عبارت جستجوشده پیدا نشد.';
+      }
+      actionLabel = 'پاک کردن جستجو و فیلترها';
+    } else if (hasCategory) {
+      icon = isGames ? '🎮' : '📂';
+      title = isGames ? 'بازی‌ای در این پلتفرم یافت نشد' : 'فیلمی در این دسته‌بندی یافت نشد';
+      description = 'در حال حاضر موردی در این بخش وجود ندارد.';
+      actionLabel = 'نمایش همه موارد';
+    } else if (isGames && (totalGames || 0) === 0) {
+      icon = '🎮';
+      title = 'هنوز بازی‌ای در کاتالوگ ثبت نشده است';
+      description = 'در حال حاضر هیچ بازی‌ای در پوشه بازی‌ها وجود ندارد.';
+    } else if (!isGames && (totalMovies || 0) === 0) {
+      icon = '🎬';
+      title = 'کاتالوگ فیلم خالی است';
+      description = 'هیچ فیلم یا سریالی در آرشیو یافت نشد.';
+    } else {
+      icon = isGames ? '🎮' : '🎬';
+      title = isGames ? 'هنوز بازی‌ای در کاتالوگ ثبت نشده است' : 'کاتالوگ فیلم خالی است';
+      description = isGames
+        ? 'در حال حاضر هیچ بازی‌ای در پوشه بازی‌ها وجود ندارد.'
+        : 'هیچ فیلم یا سریالی در آرشیو یافت نشد.';
+    }
+
+    const actionHtml = actionLabel ? `
+      <div class="empty-state-actions">
+        <button type="button" class="btn btn-secondary empty-state-reset-btn" data-action="clear-filters">
+          ${esc(actionLabel)}
+        </button>
+      </div>
+    ` : '';
+
+    return `
+      <div class="empty-state" style="grid-column: 1 / -1;">
+        <div class="empty-state-icon" aria-hidden="true">${icon}</div>
+        <h3 class="empty-state-title">${esc(title)}</h3>
+        <p class="empty-state-text">${esc(description)}</p>
+        ${actionHtml}
+      </div>
+    `;
   }
 
   static _movieNeedsUpdate(a, b) {
@@ -215,8 +338,26 @@ class MovieGrid extends HTMLElement {
     }
   }
 
-  /** Event delegation for select / edit / open-detail (C4). */
+  /** Event delegation for toolbar controls and card select / edit / open-detail (C4). */
   _handleClick(e) {
+    const viewBtn = e.target.closest('[data-view-mode]');
+    if (viewBtn && this.contains(viewBtn)) {
+      e.preventDefault();
+      const mode = viewBtn.dataset.viewMode;
+      if (mode === 'grid' || mode === 'list') {
+        store.setViewMode(mode);
+      }
+      return;
+    }
+
+    const clearBtn = e.target.closest('#clearCatalogFiltersBtn, [data-action="clear-filters"]');
+    if (clearBtn && this.contains(clearBtn)) {
+      e.preventDefault();
+      store.clearCategory();
+      store.setSearch('');
+      return;
+    }
+
     const card = e.target.closest('movie-card');
     if (!card || !this.contains(card) || !card.movie) return;
 
@@ -281,10 +422,33 @@ class MovieGrid extends HTMLElement {
     `;
   }
 
+  _hasActiveFilters() {
+    const { selectedCategory, searchQuery } = store.state;
+    return Boolean(selectedCategory) || Boolean(searchQuery && searchQuery.trim());
+  }
+
+  _getResultCountText() {
+    const { filteredMovies, mediaMode, totalMovies, totalGames } = store.state;
+    const isGames = mediaMode === 'games';
+    const unit = isGames ? 'بازی' : 'فیلم';
+    const filteredCount = Array.isArray(filteredMovies) ? filteredMovies.length : 0;
+    const totalCount = isGames ? (totalGames || 0) : (totalMovies || 0);
+    const fmtFiltered = filteredCount.toLocaleString('fa-IR');
+    const fmtTotal = totalCount.toLocaleString('fa-IR');
+
+    if (this._hasActiveFilters() && totalCount > 0 && filteredCount !== totalCount) {
+      return `${fmtFiltered} از ${fmtTotal} ${unit}`;
+    }
+    return `${fmtFiltered} ${unit}`;
+  }
+
   _updateCategoryBanner() {
-    const { selectedCategory } = store.state;
+    const { selectedCategory, viewMode } = store.state;
     const banner = this.querySelector('#categoryBanner');
     const nameEl = this.querySelector('#categoryBannerName');
+    const dotEl = this.querySelector('#categoryBannerDot');
+    const countEl = this.querySelector('#catalogResultCount');
+    const clearBtn = this.querySelector('#clearCatalogFiltersBtn');
     if (!banner || !nameEl) return;
 
     const label = this._getCategoryLabel(selectedCategory);
@@ -293,8 +457,31 @@ class MovieGrid extends HTMLElement {
 
     nameEl.textContent = label;
     nameEl.style.color = color;
+    if (dotEl) dotEl.style.background = color;
     banner.style.background = bgColor;
     banner.style.borderBottomColor = color;
+
+    if (countEl) {
+      countEl.textContent = this._getResultCountText();
+    }
+
+    if (clearBtn) {
+      const hasFilters = this._hasActiveFilters();
+      clearBtn.classList.toggle('hidden', !hasFilters);
+      clearBtn.hidden = !hasFilters;
+    }
+
+    const isList = viewMode === 'list';
+    const gridBtn = this.querySelector('[data-view-mode="grid"]');
+    const listBtn = this.querySelector('[data-view-mode="list"]');
+    if (gridBtn) {
+      gridBtn.classList.toggle('active', !isList);
+      gridBtn.setAttribute('aria-pressed', String(!isList));
+    }
+    if (listBtn) {
+      listBtn.classList.toggle('active', isList);
+      listBtn.setAttribute('aria-pressed', String(isList));
+    }
   }
 
   _getCategoryLabel(category) {

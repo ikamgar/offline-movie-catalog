@@ -44,12 +44,13 @@ class MovieCard extends HTMLElement {
 
   /** Update selected chrome without a full re-render (C3/C4). */
   syncSelected(isSelected) {
-    this.classList.toggle('selected', isSelected);
-    this.setAttribute('aria-pressed', String(isSelected));
+    const effectiveSelected = store.role !== 'admin' && Boolean(isSelected);
+    this.classList.toggle('selected', effectiveSelected);
+    this.setAttribute('aria-pressed', String(effectiveSelected));
     const btn = this.querySelector('[data-action="select"]');
     if (btn) {
-      btn.classList.toggle('selected', isSelected);
-      btn.textContent = isSelected ? '✓ انتخاب شده' : 'انتخاب';
+      btn.classList.toggle('selected', effectiveSelected);
+      btn.textContent = effectiveSelected ? '✓ انتخاب شده' : 'انتخاب';
     }
   }
 
@@ -57,9 +58,9 @@ class MovieCard extends HTMLElement {
     const m = this._movie;
     if (!m) return;
 
-    const isSelected = store.isSelected(m.uid);
-    const posterAlt = `${m.title} poster`;
     const isAdmin = store.role === 'admin';
+    const isSelected = !isAdmin && store.isSelected(m.uid);
+    const posterAlt = `${m.title} poster`;
     const isGame = m.type === 'Game';
 
     this.className = `movie-card${isSelected ? ' selected' : ''}${isGame ? ' game-card' : ''}`;
@@ -73,11 +74,7 @@ class MovieCard extends HTMLElement {
     ` : '';
 
     let typeBadge = '';
-    if (isGame) {
-      typeBadge = (m.platforms || []).map(p =>
-        html`<span class="platform-badge platform-badge--${p.toLowerCase()}">${p}</span>`
-      ).join('');
-    } else {
+    if (!isGame) {
       const badgeConfig = getBadge(m);
       if (badgeConfig) {
         typeBadge = html`<span class="movie-card-type-badge ${badgeConfig.cls}">${badgeConfig.text}</span>`;
@@ -86,11 +83,11 @@ class MovieCard extends HTMLElement {
 
     // P6c E4: admin cards edit games too (owner decision — SELECT→EDIT)
     const actionButton = isAdmin ? html`
-      <button class="movie-card-edit-btn" data-action="edit">
+      <button type="button" class="movie-card-edit-btn" data-action="edit">
         ویرایش
       </button>
     ` : html`
-      <button class="movie-card-select-btn ${isSelected ? 'selected' : ''}" data-action="select">
+      <button type="button" class="movie-card-select-btn ${isSelected ? 'selected' : ''}" data-action="select">
         ${isSelected ? '✓ انتخاب شده' : 'انتخاب'}
       </button>
     `;
@@ -122,7 +119,7 @@ class MovieCard extends HTMLElement {
     this.innerHTML = html`
       <div class="movie-card-poster-wrapper">
         ${raw(imdbBadge)}
-        ${typeBadge ? (isGame ? raw(html`<div class="movie-card-platform-badges">${raw(typeBadge)}</div>`) : raw(typeBadge)) : ''}
+        ${typeBadge ? raw(typeBadge) : ''}
         <img
           class="movie-card-poster"
           data-src="${posterAt(300)}"

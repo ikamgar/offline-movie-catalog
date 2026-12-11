@@ -62,10 +62,6 @@ movie-detail.hidden {
   display: none;
 }
 
-order-detail {
-  display: none;
-}
-
 .modal-backdrop.hidden,
 diagnostics-modal.hidden {
   display: none;
@@ -113,12 +109,14 @@ confirm-modal .modal-overlay {
 
 .order-detail-overlay {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transition: opacity var(--transition-base);
 }
 
 .order-detail-overlay.active {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
 }
 
@@ -186,13 +184,14 @@ confirm-modal .modal-dialog {
 .movie-detail {
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-xl);
-  max-width: 700px;
+  max-width: 740px;
   width: 100%;
   max-height: 85vh;
   overflow-y: auto;
   animation: modalIn 0.3s ease;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: stretch;
 }
 
 /* ---- Shared close button (system-wide look) ---- */

@@ -280,3 +280,109 @@ for (const [theme, key] of [['dark', 'gaming'], ['light', 'gamingLight']]) {
     assert.ok(worst >= 4.5, `white on gaming gradient = ${worst.toFixed(2)}`);
   });
 }
+
+// ─── 6. Step 8: composited Admin status contrast, focus rings & CSS polish ───
+
+function compositeRgbaOverHex(rgbaStr, bgHex) {
+  const m = rgbaStr.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+  assert.ok(m, `expected rgb/rgba colour, got: ${rgbaStr}`);
+  const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const a = m[4] !== undefined ? Number(m[4]) : 1;
+  const [br, bg, bb] = hexToRgb(bgHex);
+  const comp = [
+    Math.round(r * a + br * (1 - a)),
+    Math.round(g * a + bg * (1 - a)),
+    Math.round(b * a + bb * (1 - a))
+  ];
+  return `#${comp.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+test('P5-S8-03: css/admin.css avoids hardcoded dark-only status hexes', () => {
+  const adminCss = read('css/admin.css');
+  for (const hex of ['#22c55e', '#ef4444', '#fbbf24', '#34d399']) {
+    assert.ok(!adminCss.toLowerCase().includes(hex), `hardcoded status hex ${hex} must not remain in css/admin.css`);
+  }
+});
+
+for (const theme of ['dark', 'light', 'gaming', 'gamingLight']) {
+  test(`P5-S8-03: Admin connection status & order status chips meet WCAG AA (≥ 4.5:1 composited) — ${theme}`, () => {
+    const scope = themeScopes()[theme];
+    const baseBg = scope['--color-bg-secondary'];
+    assert.ok(isHex(baseBg), `--color-bg-secondary must resolve to hex in ${theme}`);
+
+    const connConnected = contrast(scope['--color-accent-success'], baseBg);
+    const connDisconnected = contrast(scope['--color-accent-danger'], baseBg);
+    assert.ok(connConnected >= 4.5, `${theme} .admin-connection-status.connected = ${connConnected.toFixed(2)} < 4.5`);
+    assert.ok(connDisconnected >= 4.5, `${theme} .admin-connection-status.disconnected = ${connDisconnected.toFixed(2)} < 4.5`);
+
+    const chipNewBg = compositeRgbaOverHex(scope['--color-surface-banner'], baseBg);
+    const chipNewRatio = contrast(scope['--color-text-accent'], chipNewBg);
+    assert.ok(chipNewRatio >= 4.5, `${theme} .order-status-chip.new = ${chipNewRatio.toFixed(2)} < 4.5`);
+
+    const adminCss = read('css/admin.css');
+    const prepTintMatch = adminCss.match(/\.order-status-chip\.preparing\s*\{[\s\S]*?linear-gradient\(\s*(rgba\([^)]+\))/);
+    const doneTintMatch = adminCss.match(/\.order-status-chip\.done\s*\{[\s\S]*?linear-gradient\(\s*(rgba\([^)]+\))/);
+    assert.ok(prepTintMatch, 'css/admin.css must composite .order-status-chip.preparing over --color-bg-secondary');
+    assert.ok(doneTintMatch, 'css/admin.css must composite .order-status-chip.done over --color-bg-secondary');
+
+    const chipPrepBg = compositeRgbaOverHex(prepTintMatch[1], baseBg);
+    const chipPrepRatio = contrast(scope['--color-accent-warning'], chipPrepBg);
+    assert.ok(chipPrepRatio >= 4.5, `${theme} .order-status-chip.preparing = ${chipPrepRatio.toFixed(2)} < 4.5`);
+
+    const chipDoneBg = compositeRgbaOverHex(doneTintMatch[1], baseBg);
+    const chipDoneRatio = contrast(scope['--color-accent-success'], chipDoneBg);
+    assert.ok(chipDoneRatio >= 4.5, `${theme} .order-status-chip.done = ${chipDoneRatio.toFixed(2)} < 4.5`);
+  });
+}
+
+test('P5-S8-05: Admin, Order Detail, Change Password, Edit/Add inputs & textareas preserve :focus-visible rings', () => {
+  const mainCss = read('css/main.css');
+  const adminCss = read('css/admin.css');
+  const componentsCss = read('css/components.css');
+
+  assert.match(mainCss, /textarea:focus-visible[\s\S]*?outline:\s*2px\s+solid\s+var\(--color-border-focus\)/);
+  assert.ok(!/outline\s*:\s*none/.test(adminCss), 'css/admin.css must not suppress focus outlines with outline: none');
+
+  for (const sel of [
+    '.order-filter-select:focus-visible',
+    '.order-filter-date:focus-visible',
+    '.order-detail-field input:focus-visible',
+    '.order-detail-field textarea:focus-visible',
+    '.change-password-field input:focus-visible'
+  ]) {
+    assert.ok(adminCss.includes(sel), `css/admin.css must define ${sel}`);
+  }
+  assert.match(adminCss, /var\(--color-focus-ring\)/);
+
+  const editFocusBlock = blockFor(componentsCss, /\.edit-form-group input:focus,\s*\.edit-form-group textarea:focus\s*\{/);
+  assert.ok(editFocusBlock, 'components.css must style .edit-form-group input/textarea:focus');
+  assert.ok(!/outline\s*:\s*none/.test(editFocusBlock), '.edit-form-group :focus must not use outline: none');
+  assert.match(componentsCss, /\.edit-form-group input:focus-visible,\s*\.edit-form-group textarea:focus-visible[\s\S]*?outline:\s*2px\s+solid\s+var\(--color-border-focus\)/);
+});
+
+test('P5-S8-01 / S8-04 / S8-06 / S8-08 / S8-09: Responsive drawer, diagnostics classes, touch edit CTA & CSS polish', () => {
+  const mainCss = read('css/main.css');
+  const mobileCss = read('css/mobile.css');
+  const adminCss = read('css/admin.css');
+  const componentsCss = read('css/components.css');
+  const diagJs = read('js/components/diagnostics-modal.js');
+
+  assert.match(mainCss, /app-root\s*\{[\s\S]*?height:\s*100vh;\s*height:\s*100dvh;/);
+  const main900 = blockFor(mainCss, /@media\s*\(max-width:\s*900px\)\s*\{/);
+  assert.ok(main900 && !/\badmin-panel\b/.test(main900), 'css/main.css @media (max-width: 900px) must not duplicate admin-panel drawer rules');
+
+  const mobile900 = blockFor(mobileCss, /@media\s*\(max-width:\s*900px\)\s*\{/);
+  assert.ok(mobile900, 'css/mobile.css must define @media (max-width: 900px)');
+  assert.match(mobile900, /admin-panel\.open:not\(\.hidden\)[\s\S]*?transform:\s*none;[\s\S]*?overflow:\s*visible;/);
+  assert.match(mobile900, /admin-panel:not\(\.open\)\s+\.order-detail-overlay[\s\S]*?visibility:\s*hidden;[\s\S]*?pointer-events:\s*none;/);
+
+  const touchBlock = blockFor(mobileCss, /@media\s*\(hover:\s*none\)\s+and\s+\(pointer:\s*coarse\)\s*\{/);
+  assert.ok(touchBlock && touchBlock.includes('.movie-card-edit-btn'), 'coarse-pointer media query must expose .movie-card-edit-btn');
+
+  assert.match(componentsCss, /\.diag-issue-item\s*\{[\s\S]*?overflow-wrap:\s*anywhere;/);
+  assert.ok(!/\bstyle="/.test(diagJs), 'js/components/diagnostics-modal.js must use CSS classes instead of inline style attributes');
+
+  const disabledRule = blockFor(adminCss, /\.admin-panel-actions\s+\.btn:disabled,[\s\S]*?\.admin-panel-actions\s+\.btn:disabled:hover\s*\{/);
+  assert.ok(disabledRule && !/!important/.test(disabledRule), '.admin-panel-actions .btn:disabled must not rely on !important');
+  assert.match(adminCss, /\.order-card-actions\s+\.btn-ghost:hover\s*\{[\s\S]*?var\(--color-bg-elevated\)/);
+});

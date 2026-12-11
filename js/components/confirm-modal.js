@@ -18,13 +18,20 @@ class ConfirmModal extends HTMLElement {
     this.render();
   }
 
+  disconnectedCallback() {
+    if (this._releaseFocus) {
+      this._releaseFocus({ restoreFocus: false });
+      this._releaseFocus = null;
+    }
+  }
+
   render() {
     this.innerHTML = `
-      <div class="modal-overlay" id="modalOverlay">
-        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+      <div class="modal-overlay" id="confirmModalOverlay">
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
           <div class="modal-header">
             <h3 id="confirmTitle">تأیید عملیات</h3>
-            <button class="btn-icon modal-close" id="closeBtn" title="بستن" aria-label="بستن">
+            <button type="button" class="btn-icon modal-close" id="confirmCloseBtn" title="بستن" aria-label="بستن">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
               </svg>
@@ -33,8 +40,8 @@ class ConfirmModal extends HTMLElement {
           <div class="modal-body">
             <p class="confirm-message" id="confirmMessage">آیا مطمئن هستید؟</p>
             <div class="form-actions">
-              <button class="btn btn-ghost" id="cancelBtn">خیر</button>
-              <button class="btn btn-primary" id="confirmBtn">بله</button>
+              <button type="button" class="btn btn-ghost" id="confirmCancelBtn">خیر</button>
+              <button type="button" class="btn btn-primary" id="confirmBtn">بله</button>
             </div>
           </div>
         </div>
@@ -45,10 +52,10 @@ class ConfirmModal extends HTMLElement {
   }
 
   _bindEvents() {
-    this.querySelector('#closeBtn').addEventListener('click', () => this._handleCancel());
-    this.querySelector('#cancelBtn').addEventListener('click', () => this._handleCancel());
+    this.querySelector('#confirmCloseBtn').addEventListener('click', () => this._handleCancel());
+    this.querySelector('#confirmCancelBtn').addEventListener('click', () => this._handleCancel());
     this.querySelector('#confirmBtn').addEventListener('click', () => this._handleConfirm());
-    this.querySelector('#modalOverlay').addEventListener('click', (e) => {
+    this.querySelector('#confirmModalOverlay').addEventListener('click', (e) => {
       if (e.target === e.currentTarget) this._handleCancel();
     });
   }
@@ -73,8 +80,9 @@ class ConfirmModal extends HTMLElement {
    * @param {string} title - The dialog title
    * @param {function} onConfirm - Callback when confirmed
    * @param {function} onCancel - Callback when cancelled (optional)
+   * @param {{ fallbackFocus?: HTMLElement | (() => HTMLElement | null) | null }} [options]
    */
-  show(message, title, onConfirm, onCancel) {
+  show(message, title, onConfirm, onCancel, options = {}) {
     this._onConfirm = onConfirm;
     this._onCancel = onCancel;
 
@@ -85,7 +93,8 @@ class ConfirmModal extends HTMLElement {
     this.classList.add('open');
     if (!this._releaseFocus) {
       this._releaseFocus = trapFocus(this.querySelector('.modal-dialog'), {
-        onClose: () => this._handleCancel()
+        onClose: () => this._handleCancel(),
+        fallbackFocus: options && options.fallbackFocus ? options.fallbackFocus : null
       });
     }
   }

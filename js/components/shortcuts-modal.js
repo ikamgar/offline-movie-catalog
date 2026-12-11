@@ -3,7 +3,7 @@
  * Keyboard shortcuts reference modal
  */
 
-import { trapFocus } from '../utils/dialog.js';
+import { trapFocus, hasActiveDialog } from '../utils/dialog.js';
 
 class ShortcutsModal extends HTMLElement {
   constructor() {
@@ -19,21 +19,25 @@ class ShortcutsModal extends HTMLElement {
 
   disconnectedCallback() {
     document.removeEventListener('keydown', this._handleKeydown);
+    if (this._releaseFocus) {
+      this._releaseFocus({ restoreFocus: false });
+      this._releaseFocus = null;
+    }
   }
 
   show() {
     this.classList.remove('hidden');
-    document.body.style.overflow = 'hidden';
     if (!this._releaseFocus) {
       this._releaseFocus = trapFocus(this.querySelector('.modal'), {
-        onClose: () => this.hide()
+        onClose: () => this.hide(),
+        lockScroll: true,
+        fallbackFocus: () => document.getElementById('shortcutsBtn')
       });
     }
   }
 
   hide() {
     this.classList.add('hidden');
-    document.body.style.overflow = '';
     if (this._releaseFocus) {
       this._releaseFocus();
       this._releaseFocus = null;
@@ -43,10 +47,10 @@ class ShortcutsModal extends HTMLElement {
   render() {
     this.className = 'modal-backdrop hidden';
     this.innerHTML = `
-      <div class="modal" onclick="event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="shortcutsTitle">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="shortcutsTitle">
         <div class="modal-header">
           <h3 class="modal-title" id="shortcutsTitle">میانبرهای صفحه‌کلید</h3>
-          <button class="btn-icon modal-close" id="closeShortcuts" aria-label="بستن">
+          <button type="button" class="btn-icon modal-close" id="closeShortcuts" aria-label="بستن">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
             </svg>
@@ -81,6 +85,7 @@ class ShortcutsModal extends HTMLElement {
       </div>
     `;
 
+    this.querySelector('.modal').addEventListener('click', (e) => e.stopPropagation());
     this.addEventListener('click', (e) => {
       if (e.target === this) this.hide();
     });
@@ -88,7 +93,7 @@ class ShortcutsModal extends HTMLElement {
   }
 
   _handleKeydown(e) {
-    if (e.key === '?' && !this._isInputFocused()) {
+    if (e.key === '?' && !this._isInputFocused() && !hasActiveDialog()) {
       e.preventDefault();
       this.show();
     }

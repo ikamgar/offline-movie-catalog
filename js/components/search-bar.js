@@ -5,6 +5,7 @@
 
 import { store } from '../store.js';
 import { debounce } from '../utils/helpers.js';
+import { hasActiveDialog } from '../utils/dialog.js';
 
 class SearchBar extends HTMLElement {
   constructor() {
@@ -89,7 +90,7 @@ class SearchBar extends HTMLElement {
     });
 
     this._onDocKeydown = (e) => {
-      if (e.key === '/' && !this._isInputFocused()) {
+      if (e.key === '/' && !this._isInputFocused() && !hasActiveDialog()) {
         e.preventDefault();
         input.focus();
       }

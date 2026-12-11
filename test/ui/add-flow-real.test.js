@@ -56,7 +56,7 @@ describe('P6c E2 - real add flow writes a new genre folder', { skip: skipIfNoBro
     const poster = Buffer.from(posterB64, 'base64');
 
     await page.click('#addMovieBtn');
-    await page.waitForSelector('add-modal #addModal', { state: 'visible', timeout: 5000 });
+    await page.waitForSelector('add-modal #addModalDialog', { state: 'visible', timeout: 5000 });
 
     // Inline genre creation (P6c E2)
     const addResult = await page.evaluate((g) => {

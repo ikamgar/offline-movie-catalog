@@ -52,6 +52,7 @@ const MAX_STRING_LEN = {
 };
 const MAX_GENRES = 30;
 const MAX_GENRE_LEN = 60;
+const VALID_PLATFORMS = ['PS4', 'PS5'];
 
 function defaultBackupDir(ordersPath) {
   return path.join(path.dirname(ordersPath), 'backups');
@@ -61,6 +62,17 @@ function clampString(value, max) {
   if (value == null) return '';
   const s = String(value);
   return s.length > max ? s.slice(0, max) : s;
+}
+
+function sanitizePlatforms(platforms) {
+  if (!Array.isArray(platforms)) return [];
+  const set = new Set();
+  for (const p of platforms) {
+    if (typeof p === 'string' && VALID_PLATFORMS.includes(p)) {
+      set.add(p);
+    }
+  }
+  return VALID_PLATFORMS.filter((p) => set.has(p));
 }
 
 /**
@@ -81,7 +93,7 @@ function sanitizeMovie(m) {
     if (Number.isFinite(n)) year = n;
   }
 
-  return {
+  const snapshot = {
     uid: clampString(m.uid, MAX_STRING_LEN.uid),
     id: m.id == null || m.id === '' ? '' : clampString(m.id, MAX_STRING_LEN.id),
     title: clampString(m.title, MAX_STRING_LEN.title),
@@ -90,6 +102,15 @@ function sanitizeMovie(m) {
     poster: clampString(m.poster, MAX_STRING_LEN.poster),
     genres
   };
+
+  if (snapshot.type === 'Game') {
+    const platforms = sanitizePlatforms(m.platforms);
+    if (platforms.length > 0) {
+      snapshot.platforms = platforms;
+    }
+  }
+
+  return snapshot;
 }
 
 class OrderManager {

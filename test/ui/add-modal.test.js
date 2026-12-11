@@ -53,7 +53,7 @@ describe('P6c E2 - add modal downscale/errors/genre/dup/preview', { skip: skipIf
       if (confirm && confirm.classList.contains('open')) confirm.close();
     });
     await page.click('#addMovieBtn');
-    await page.waitForSelector('add-modal #addModal', { state: 'visible', timeout: 5000 });
+    await page.waitForSelector('add-modal #addModalDialog', { state: 'visible', timeout: 5000 });
   }
 
   async function closeAdd() {
@@ -225,7 +225,7 @@ describe('P6c E2 - add modal downscale/errors/genre/dup/preview', { skip: skipIf
     await page.click('#addSaveBtn');
     await page.waitForSelector('confirm-modal.open .modal-dialog', { timeout: 8000 });
 
-    await page.click('confirm-modal #cancelBtn');
+    await page.click('confirm-modal #confirmCancelBtn');
     await page.waitForFunction(() =>
       !document.querySelector('confirm-modal')?.classList.contains('open'), null, { timeout: 5000 });
     const stillOpen = await page.evaluate(() =>
@@ -266,6 +266,230 @@ describe('P6c E2 - add modal downscale/errors/genre/dup/preview', { skip: skipIf
       null, { timeout: 8000 });
     assert.equal(createReqs().length, before, 'undecodable file never reaches the create endpoint');
     await closeAdd();
+  });
+
+  it('P5-STEP1: type selector renders all 5 buttons in a balanced layout without isolating the 5th button on desktop and mobile', async () => {
+    await openAdd();
+
+    const desktopLayout = await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('#typeSelector .type-btn'));
+      const rects = btns.map(b => {
+        const r = b.getBoundingClientRect();
+        return {
+          type: b.dataset.type,
+          text: (b.textContent || '').trim(),
+          top: Math.round(r.top),
+          width: Math.round(r.width),
+          overflow: b.scrollWidth > b.clientWidth + 1
+        };
+      });
+      const rows = [];
+      for (const item of rects) {
+        const row = rows.find(r => Math.abs(r[0].top - item.top) <= 4);
+        if (row) row.push(item);
+        else rows.push([item]);
+      }
+      return { rects, rowCounts: rows.map(r => r.length) };
+    });
+
+    assert.deepEqual(
+      desktopLayout.rects.map(r => r.type),
+      ['Movie', 'Animation', 'Iranian', 'Series', 'Game'],
+      'all 5 content-type buttons must be present in order'
+    );
+    assert.deepEqual(
+      desktopLayout.rects.map(r => r.text),
+      ['فیلم', 'انیمیشن', 'ایرانی', 'سریال', 'بازی'],
+      'all 5 content-type buttons must preserve their Persian labels'
+    );
+    assert.deepEqual(
+      desktopLayout.rowCounts,
+      [5],
+      `desktop layout must place all 5 buttons in a single balanced row: ${JSON.stringify(desktopLayout)}`
+    );
+    assert.ok(
+      desktopLayout.rects.every(r => !r.overflow),
+      `no button text may overflow on desktop: ${JSON.stringify(desktopLayout.rects)}`
+    );
+
+    // Narrow mobile breakpoint (<= 600px)
+    await page.setViewportSize({ width: 360, height: 640 });
+    try {
+      const mobileLayout = await page.evaluate(() => {
+        const btns = Array.from(document.querySelectorAll('#typeSelector .type-btn'));
+        const rects = btns.map(b => {
+          const r = b.getBoundingClientRect();
+          return {
+            type: b.dataset.type,
+            top: Math.round(r.top),
+            width: Math.round(r.width),
+            overflow: b.scrollWidth > b.clientWidth + 1
+          };
+        });
+        const rows = [];
+        for (const item of rects) {
+          const row = rows.find(r => Math.abs(r[0].top - item.top) <= 4);
+          if (row) row.push(item);
+          else rows.push([item]);
+        }
+        return { rects, rowCounts: rows.map(r => r.length) };
+      });
+
+      const lastRowCount = mobileLayout.rowCounts[mobileLayout.rowCounts.length - 1];
+      assert.ok(
+        lastRowCount >= 2,
+        `mobile layout must not leave the 5th button isolated in a single-button final row: ${JSON.stringify(mobileLayout)}`
+      );
+      assert.deepEqual(
+        mobileLayout.rowCounts,
+        [3, 2],
+        `mobile layout should form a balanced 3+2 grid: ${JSON.stringify(mobileLayout)}`
+      );
+      assert.ok(
+        mobileLayout.rects.every(r => !r.overflow),
+        `no button text may overflow on narrow mobile: ${JSON.stringify(mobileLayout.rects)}`
+      );
+    } finally {
+      await page.setViewportSize({ width: 1400, height: 900 });
+    }
+
+    await closeAdd();
+  });
+
+  it('P5-STEP1: synchronizes labels, year required indicator, and validation across all 5 content types', async () => {
+    await openAdd();
+
+    const inspectState = () => page.evaluate(() => {
+      const yearLabel = document.querySelector('#addYearLabel');
+      const yearInput = document.querySelector('#addYear');
+      const posterLabel = document.querySelector('#addPosterLabel');
+      const titleInput = document.querySelector('#addTitle');
+      const modalTitle = document.querySelector('#addModalTitle');
+      const activeBtns = Array.from(document.querySelectorAll('#typeSelector .type-btn'))
+        .filter(b => b.classList.contains('active'))
+        .map(b => b.dataset.type);
+      const pressedBtns = Array.from(document.querySelectorAll('#typeSelector .type-btn'))
+        .filter(b => b.getAttribute('aria-pressed') === 'true')
+        .map(b => b.dataset.type);
+      return {
+        modalTitle: (modalTitle?.textContent || '').trim(),
+        posterLabel: (posterLabel?.textContent || '').trim(),
+        titlePlaceholder: titleInput?.getAttribute('placeholder') || '',
+        yearLabelText: (yearLabel?.textContent || '').trim(),
+        hasYearAsterisk: !!yearLabel?.querySelector('.required'),
+        yearRequiredAttr: !!yearInput?.required,
+        yearAriaRequired: yearInput?.getAttribute('aria-required'),
+        activeBtns,
+        pressedBtns
+      };
+    });
+
+    // 1. Default Movie state requires year
+    let state = await inspectState();
+    assert.equal(state.modalTitle, 'افزودن فیلم جدید');
+    assert.ok(state.posterLabel.includes('پوستر فیلم'), `Movie poster label: ${state.posterLabel}`);
+    assert.equal(state.titlePlaceholder, 'نام فیلم');
+    assert.equal(state.hasYearAsterisk, true, 'Movie must display required asterisk on year');
+    assert.equal(state.yearRequiredAttr, true, 'Movie must mark #addYear required');
+    assert.equal(state.yearAriaRequired, 'true');
+    assert.deepEqual(state.activeBtns, ['Movie']);
+    assert.deepEqual(state.pressedBtns, ['Movie']);
+
+    // Validation agrees with required indicator for Movie: empty year blocks submit with Persian toast
+    const beforeMovieValidation = createReqs().length;
+    await page.evaluate(() => document.querySelectorAll('.toast').forEach(t => t.remove()));
+    await page.setInputFiles('#posterInput', { name: 'p.png', mimeType: 'image/png', buffer: smallPng });
+    await page.fill('#addTitle', 'Movie Missing Year Probe');
+    await page.fill('#addYear', '');
+    await page.click('input[name="genres"][value="Action"]');
+    await page.click('#addSaveBtn');
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll('.toast'))
+        .some(t => (t.textContent || '').includes('سال انتشار برای فیلم الزامی است')),
+      null, { timeout: 5000 });
+    assert.equal(createReqs().length, beforeMovieValidation, 'Movie without year must not submit');
+
+    // 2. Switching to Animation removes required indicator immediately
+    await page.click('.type-btn[data-type="Animation"]');
+    state = await inspectState();
+    assert.equal(state.modalTitle, 'افزودن انیمیشن جدید');
+    assert.ok(state.posterLabel.includes('پوستر انیمیشن'), `Animation poster label: ${state.posterLabel}`);
+    assert.equal(state.titlePlaceholder, 'نام انیمیشن');
+    assert.equal(state.hasYearAsterisk, false, 'Animation must remove required asterisk from year');
+    assert.equal(state.yearRequiredAttr, false, 'Animation must clear #addYear.required');
+    assert.equal(state.yearAriaRequired, null);
+    assert.deepEqual(state.activeBtns, ['Animation']);
+    assert.deepEqual(state.pressedBtns, ['Animation']);
+
+    // 3. Switching back to Movie restores required indicator immediately
+    await page.click('.type-btn[data-type="Movie"]');
+    state = await inspectState();
+    assert.equal(state.hasYearAsterisk, true, 'Switching back to Movie must restore required asterisk');
+    assert.equal(state.yearRequiredAttr, true, 'Switching back to Movie must restore #addYear.required');
+    assert.equal(state.yearAriaRequired, 'true');
+
+    // 4. Switching to Iranian and Series removes required indicator and updates labels
+    await page.click('.type-btn[data-type="Iranian"]');
+    state = await inspectState();
+    assert.equal(state.modalTitle, 'افزودن فیلم ایرانی جدید');
+    assert.ok(state.posterLabel.includes('پوستر فیلم ایرانی'));
+    assert.equal(state.titlePlaceholder, 'نام فیلم ایرانی');
+    assert.equal(state.hasYearAsterisk, false);
+    assert.equal(state.yearRequiredAttr, false);
+
+    await page.click('.type-btn[data-type="Series"]');
+    state = await inspectState();
+    assert.equal(state.modalTitle, 'افزودن سریال جدید');
+    assert.ok(state.posterLabel.includes('پوستر سریال'));
+    assert.equal(state.titlePlaceholder, 'نام سریال');
+    assert.equal(state.hasYearAsterisk, false);
+    assert.equal(state.yearRequiredAttr, false);
+
+    // 5. Switching to Game updates labels and validation messages to use «بازی»
+    await page.click('.type-btn[data-type="Game"]');
+    state = await inspectState();
+    assert.equal(state.modalTitle, 'افزودن بازی جدید');
+    assert.ok(state.posterLabel.includes('پوستر بازی'), `Game poster label must say بازی: ${state.posterLabel}`);
+    assert.equal(state.titlePlaceholder, 'نام بازی');
+    assert.equal(state.hasYearAsterisk, false);
+    assert.deepEqual(state.activeBtns, ['Game']);
+    assert.deepEqual(state.pressedBtns, ['Game']);
+
+    await page.evaluate(() => document.querySelectorAll('.toast').forEach(t => t.remove()));
+    await page.fill('#addTitle', '');
+    await page.click('#addSaveBtn');
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll('.toast'))
+        .some(t => (t.textContent || '').includes('عنوان بازی الزامی است')),
+      null, { timeout: 5000 });
+    const gameToasts = await toastTexts();
+    assert.ok(
+      gameToasts.some(t => t.includes('عنوان بازی الزامی است')) &&
+      !gameToasts.some(t => t.includes('عنوان فیلم الزامی است')),
+      `Game missing-title validation must say بازی, not فیلم: ${JSON.stringify(gameToasts)}`
+    );
+
+    // 6. Validation agrees with optional year indicator: Animation, Iranian, and Series submit without year
+    for (const [optType, sampleTitle] of [
+      ['Animation', 'No Year Animation Probe'],
+      ['Iranian', 'No Year Iranian Probe'],
+      ['Series', 'No Year Series Probe']
+    ]) {
+      const beforeOpt = createReqs().length;
+      await openAdd();
+      await page.click(`.type-btn[data-type="${optType}"]`);
+      await page.setInputFiles('#posterInput', { name: 'p.png', mimeType: 'image/png', buffer: smallPng });
+      await page.fill('#addTitle', sampleTitle);
+      await page.fill('#addYear', '');
+      await page.click('#addSaveBtn');
+      await page.waitForFunction(() =>
+        document.querySelector('add-modal')?.classList.contains('hidden'), null, { timeout: 8000 });
+      const recs = createReqs().slice(beforeOpt);
+      assert.equal(recs.length, 1, `${optType} without year must submit one POST`);
+      assert.equal(recs[0].movieData.type, optType);
+      assert.equal(recs[0].movieData.title, sampleTitle);
+      assert.equal(recs[0].movieData.year, null, `${optType} year should be null when omitted`);
+    }
   });
 
   it('every failure cause gets its own distinct Persian toast (400/409/413/network/401)', async () => {

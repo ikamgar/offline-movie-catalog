@@ -14,11 +14,21 @@
 admin-panel {
   width: 320px;
   min-width: 320px;
+  min-height: 0;
   background: var(--color-bg-secondary);
-  border-inline-start: 1px solid var(--color-border-primary);
+  border-inline-end: 1px solid var(--color-border-primary);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  flex-shrink: 0;
+  transition: width var(--transition-base), min-width var(--transition-base), transform var(--transition-base);
+}
+
+admin-panel.collapsed {
+  width: 0;
+  min-width: 0;
+  border: none;
+  border-inline-end: none;
 }
 
 admin-panel.hidden {
@@ -28,20 +38,51 @@ admin-panel.hidden {
 .admin-panel {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
   height: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .admin-panel-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: var(--space-4) var(--space-5);
+  padding: var(--space-4);
   border-bottom: 1px solid var(--color-border-primary);
   background: var(--color-bg-tertiary);
   position: sticky;
   top: 0;
   z-index: var(--z-panel-head);
+  flex-shrink: 0;
+}
+
+.admin-panel-section {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--color-border-primary);
+}
+
+.admin-section-header {
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+  background: var(--color-bg-secondary);
+}
+
+.admin-panel-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.admin-panel-close {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
 }
 
 .admin-panel-title {
@@ -61,7 +102,7 @@ admin-panel.hidden {
   color: var(--color-text-tertiary);
   padding: 3px 10px;
   border-radius: var(--radius-full);
-  background: var(--color-bg-primary);
+  background: var(--color-bg-secondary);
   border: 1px solid var(--color-border-primary);
 }
 
@@ -74,27 +115,28 @@ admin-panel.hidden {
 }
 
 .admin-connection-status.connected .status-dot {
-  background: #22c55e;
-  box-shadow: 0 0 6px rgba(34, 197, 94, 0.5);
+  background: var(--color-accent-success);
+  box-shadow: 0 0 6px var(--color-accent-success);
 }
 
 .admin-connection-status.connected {
-  color: #22c55e;
+  color: var(--color-accent-success);
 }
 
 .admin-connection-status.disconnected .status-dot {
-  background: #ef4444;
-  box-shadow: 0 0 6px rgba(239, 68, 68, 0.5);
+  background: var(--color-accent-danger);
+  box-shadow: 0 0 6px var(--color-accent-danger);
 }
 
 .admin-connection-status.disconnected {
-  color: #ef4444;
+  color: var(--color-accent-danger);
 }
 
 .admin-panel-stats {
-  padding: var(--space-3) var(--space-5);
+  padding: var(--space-1) var(--space-4) var(--space-2);
   border-bottom: 1px solid var(--color-border-primary);
   background: var(--color-bg-secondary);
+  flex-shrink: 0;
 }
 
 .admin-stat {
@@ -130,8 +172,9 @@ admin-panel.hidden {
 .admin-panel-actions {
   display: flex;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-5);
+  padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--color-border-primary);
+  flex-shrink: 0;
 }
 
 .admin-panel-actions .btn {
@@ -148,16 +191,21 @@ admin-panel.hidden {
   height: 34px;
 }
 
-.admin-panel-actions .btn:disabled {
+.admin-panel-actions .btn:disabled,
+.admin-panel-actions .btn:disabled:hover {
   opacity: 0.4;
   cursor: not-allowed;
-  transform: none !important;
-  box-shadow: none !important;
+  transform: none;
+  box-shadow: none;
 }
 
 .admin-panel-add-movie {
-  padding: var(--space-2) var(--space-5) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--color-border-primary);
+  flex-shrink: 0;
 }
 
 .admin-panel-add-movie .btn-full {
@@ -166,37 +214,37 @@ admin-panel.hidden {
 }
 
 .admin-panel-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: var(--space-2);
-  min-height: 100px;
-  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  flex-shrink: 0;
 }
 
 .admin-panel-divider {
   height: 1px;
   background: var(--color-border-primary);
+  flex-shrink: 0;
 }
 
 /* ─── P6b E3: trash (سطل زباله) ─────────────────────────────── */
 
 .admin-trash {
-  padding: var(--space-3) var(--space-2) var(--space-2);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  flex-shrink: 0;
 }
 
 .admin-trash-header {
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
   color: var(--color-text-secondary);
-  padding: 0 var(--space-1) var(--space-2);
+  padding: 0 0 var(--space-2);
 }
 
 .admin-trash-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  max-height: 220px;
-  overflow-y: auto;
+  gap: var(--space-2);
 }
 
 .admin-trash-item {
@@ -312,7 +360,8 @@ admin-panel.hidden {
 
 order-panel {
   display: block;
-  flex: 1;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--color-border-primary);
 }
 
 .order-panel {
@@ -349,22 +398,22 @@ order-panel {
 }
 
 .order-panel-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-3);
 }
 
 /* Status + date filters (P6d E5) */
 .order-panel-filters {
   display: flex;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-4);
   border-bottom: 1px solid var(--color-border-primary);
   flex-wrap: wrap;
 }
 
 .order-filter-select,
 .order-filter-date {
+  flex: 1 1 110px;
+  min-width: 0;
   height: 30px;
   padding: 0 var(--space-2);
   background: var(--color-bg-tertiary);
@@ -377,8 +426,14 @@ order-panel {
 
 .order-filter-select:focus,
 .order-filter-date:focus {
-  outline: none;
-  border-color: var(--color-accent-primary);
+  border-color: var(--color-border-focus);
+}
+
+.order-filter-select:focus-visible,
+.order-filter-date:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px var(--color-focus-ring);
 }
 
 :root[data-theme='dark'] .order-filter-date {
@@ -427,6 +482,8 @@ order-panel {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
   margin-bottom: var(--space-2);
 }
 
@@ -452,21 +509,21 @@ order-panel {
 }
 
 .order-status-chip.new {
-  background: rgba(74, 109, 230, 0.15);
-  color: var(--color-accent-primary);
-  border-color: rgba(74, 109, 230, 0.45);
+  background: linear-gradient(var(--color-surface-banner), var(--color-surface-banner)), var(--color-bg-secondary);
+  color: var(--color-text-accent);
+  border-color: var(--color-border-nav-active);
 }
 
 .order-status-chip.preparing {
-  background: rgba(245, 158, 11, 0.15);
-  color: #fbbf24;
-  border-color: rgba(245, 158, 11, 0.45);
+  background: linear-gradient(rgba(245, 158, 11, 0.08), rgba(245, 158, 11, 0.08)), var(--color-bg-secondary);
+  color: var(--color-accent-warning);
+  border-color: var(--color-accent-warning);
 }
 
 .order-status-chip.done {
-  background: rgba(16, 185, 129, 0.15);
-  color: #34d399;
-  border-color: rgba(16, 185, 129, 0.45);
+  background: linear-gradient(rgba(16, 185, 129, 0.08), rgba(16, 185, 129, 0.08)), var(--color-bg-secondary);
+  color: var(--color-accent-success);
+  border-color: var(--color-accent-success);
 }
 
 .order-card-meta {
@@ -475,7 +532,9 @@ order-panel {
 
 .order-card-info {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-3);
+  row-gap: var(--space-1);
   font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
 }
@@ -501,7 +560,7 @@ order-panel {
 }
 
 .order-card-actions .btn-ghost:hover {
-  background: var(--color-bg-tertiary);
+  background: var(--color-bg-elevated);
   color: var(--color-text-primary);
 }
 
@@ -626,8 +685,14 @@ order-panel {
 
 .order-detail-field input:focus,
 .order-detail-field textarea:focus {
-  outline: none;
-  border-color: var(--color-accent-primary);
+  border-color: var(--color-border-focus);
+}
+
+.order-detail-field input:focus-visible,
+.order-detail-field textarea:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px var(--color-focus-ring);
 }
 
 .order-detail-actions {
@@ -676,6 +741,8 @@ order-panel {
 
 .order-detail-movie-meta {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-2);
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
@@ -720,8 +787,13 @@ order-panel {
 }
 
 .change-password-field input:focus {
-  outline: none;
-  border-color: var(--color-accent);
+  border-color: var(--color-border-focus);
+}
+
+.change-password-field input:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px var(--color-focus-ring);
 }
 
 .change-password-actions {

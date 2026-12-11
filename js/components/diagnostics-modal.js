@@ -13,25 +13,42 @@ class DiagnosticsModal extends HTMLElement {
     super();
     this._releaseFocus = null;
     this._report = null;
+    this._loadSeq = 0;
+  }
+
+  disconnectedCallback() {
+    this._loadSeq++;
+    if (this._releaseFocus) {
+      this._releaseFocus({ restoreFocus: false });
+      this._releaseFocus = null;
+    }
   }
 
   async show() {
+    const seq = ++this._loadSeq;
     this.classList.remove('hidden');
-    document.body.style.overflow = 'hidden';
-    if (!this._releaseFocus) {
-      this._releaseFocus = trapFocus(this, { onClose: () => this.hide() });
-    }
     this.innerHTML = this._renderLoading();
     this._bindClose();
+    const dialog = this.querySelector('#diagModal');
+    if (this._releaseFocus) {
+      this._releaseFocus.updateContainer(dialog);
+    } else {
+      this._releaseFocus = trapFocus(dialog, {
+        onClose: () => this.hide(),
+        lockScroll: true,
+        fallbackFocus: () => document.getElementById('diagnosticsBtn') || document.getElementById('loginBtn')
+      });
+    }
 
     const report = await store.fetchDiagnostics();
+    if (seq !== this._loadSeq || this.classList.contains('hidden')) return;
     this._report = report;
     this._renderReport();
   }
 
   hide() {
+    this._loadSeq++;
     this.classList.add('hidden');
-    document.body.style.overflow = '';
     this._report = null;
     if (this._releaseFocus) {
       this._releaseFocus();
@@ -42,16 +59,16 @@ class DiagnosticsModal extends HTMLElement {
   _renderLoading() {
     return html`
       <div class="modal-backdrop" id="diagBackdrop">
-        <div class="modal" style="max-width:800px" id="diagModal" role="dialog" aria-modal="true" aria-labelledby="diagTitle">
+        <div class="modal diag-modal" id="diagModal" role="dialog" aria-modal="true" aria-labelledby="diagTitle">
           <div class="modal-header">
             <h3 class="modal-title" id="diagTitle">وضعیت سیستم</h3>
-            <button class="btn-icon modal-close" id="closeDiag" aria-label="بستن">
+            <button type="button" class="btn-icon modal-close" id="closeDiag" aria-label="بستن">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
               </svg>
             </button>
           </div>
-          <div class="modal-body" style="display:flex;align-items:center;justify-content:center;padding:40px;">
+          <div class="modal-body diag-modal-loading">
             <div class="loading-spinner"></div>
           </div>
         </div>
@@ -59,27 +76,39 @@ class DiagnosticsModal extends HTMLElement {
     `;
   }
 
+  _afterRender(focusWasOnClose) {
+    this._bindClose();
+    const dialog = this.querySelector('#diagModal');
+    if (this._releaseFocus && dialog) {
+      this._releaseFocus.updateContainer(dialog, { preserveFocus: !focusWasOnClose });
+    }
+    if (focusWasOnClose) {
+      this.querySelector('#closeDiag')?.focus();
+    }
+  }
+
   _renderReport() {
+    const focusWasOnClose = Boolean(document.activeElement && document.activeElement.id === 'closeDiag');
     const r = this._report;
     if (!r) {
       this.innerHTML = html`
         <div class="modal-backdrop" id="diagBackdrop">
-          <div class="modal" style="max-width:800px" id="diagModal" role="dialog" aria-modal="true" aria-labelledby="diagTitle">
+          <div class="modal diag-modal" id="diagModal" role="dialog" aria-modal="true" aria-labelledby="diagTitle">
             <div class="modal-header">
               <h3 class="modal-title" id="diagTitle">وضعیت سیستم</h3>
-              <button class="btn-icon modal-close" id="closeDiag" aria-label="بستن">
+              <button type="button" class="btn-icon modal-close" id="closeDiag" aria-label="بستن">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
               </svg>
               </button>
             </div>
             <div class="modal-body">
-              <p style="color:var(--color-text-secondary)">بارگذاری diagnostics ممکن نیست. آیا سرور در حال اجراست؟</p>
+              <p class="diag-error-text">بارگذاری diagnostics ممکن نیست. آیا سرور در حال اجراست؟</p>
             </div>
           </div>
         </div>
       `;
-      this._bindClose();
+      this._afterRender(focusWasOnClose);
       return;
     }
 
@@ -88,17 +117,17 @@ class DiagnosticsModal extends HTMLElement {
 
     this.innerHTML = html`
       <div class="modal-backdrop" id="diagBackdrop">
-        <div class="modal" style="max-width:800px;max-height:85vh;" id="diagModal" role="dialog" aria-modal="true" aria-labelledby="diagTitle">
+        <div class="modal diag-modal" id="diagModal" role="dialog" aria-modal="true" aria-labelledby="diagTitle">
           <div class="modal-header">
             <h3 class="modal-title" id="diagTitle">وضعیت سیستم</h3>
-            <button class="btn-icon modal-close" id="closeDiag" aria-label="بستن">
+            <button type="button" class="btn-icon modal-close" id="closeDiag" aria-label="بستن">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
               </svg>
             </button>
           </div>
-          <div class="modal-body" style="overflow-y:auto;max-height:calc(85vh - 70px);">
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:24px;">
+          <div class="modal-body diag-modal-body">
+            <div class="diag-stats-grid">
               <div class="diag-stat-card">
                 <div class="diag-stat-number">${s.totalMovies}</div>
                 <div class="diag-stat-label">فیلم</div>
@@ -170,24 +199,24 @@ class DiagnosticsModal extends HTMLElement {
               (issues.unknownTypes || []).length === 0 &&
               (issues.orphanMetadata || []).length === 0 &&
               (issues.conflictingMetadata || []).length === 0) ?
-              raw('<div style="text-align:center;padding:20px;color:var(--color-accent-success);font-weight:600;">همه بررسی‌ها رد شد — مشکلی یافت نشد</div>') : ''}
+              raw('<div class="diag-all-clear">همه بررسی‌ها رد شد — مشکلی یافت نشد</div>') : ''}
           </div>
         </div>
       </div>
     `;
 
-    this._bindClose();
+    this._afterRender(focusWasOnClose);
   }
 
   _renderTypeBreakdown(typeCounts) {
     if (!typeCounts || Object.keys(typeCounts).length === 0) return '';
     return html`
-      <div style="margin-bottom:24px;">
-        <h4 style="font-size:var(--font-size-sm);color:var(--color-text-secondary);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:10px;">انواع رسانه</h4>
-        <div style="display:flex;gap:12px;flex-wrap:wrap;">
+      <div class="diag-section">
+        <h4 class="diag-section-title">انواع رسانه</h4>
+        <div class="diag-type-list">
           ${raw(Object.entries(typeCounts).map(([type, count]) => html`
-            <div style="padding:6px 14px;background:var(--color-bg-tertiary);border-radius:var(--radius-md);font-size:var(--font-size-sm);">
-              <span style="font-weight:600;">${count}</span> ${type}
+            <div class="diag-type-chip">
+              <span class="diag-type-count">${count}</span> ${type}
             </div>
           `).join(''))}
         </div>
@@ -202,17 +231,16 @@ class DiagnosticsModal extends HTMLElement {
       'restored-from-backup': 'بازیابی از نسخه پشتیبان',
       'migrated-metadata': 'انتقال اطلاعات تکمیلی'
     };
-    const color = 'var(--color-accent-warning)';
     return html`
-      <div style="margin-bottom:20px;">
-        <h4 style="font-size:var(--font-size-sm);color:var(--color-text-secondary);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:8px;display:flex;align-items:center;gap:8px;">
-          <span style="width:8px;height:8px;border-radius:50%;background:${color};flex-shrink:0;"></span>
+      <div class="diag-section">
+        <h4 class="diag-section-title">
+          <span class="diag-severity-dot diag-severity-dot--warning"></span>
           هشدارهای ذخیره‌سازی
-          <span style="font-size:var(--font-size-xs);color:var(--color-text-tertiary);">(${warnings.length})</span>
+          <span class="diag-section-count">(${warnings.length})</span>
         </h4>
-        <div style="background:var(--color-bg-tertiary);border-radius:var(--radius-md);padding:10px 14px;max-height:150px;overflow-y:auto;">
+        <div class="diag-issue-list">
           ${raw(warnings.slice(0, 50).map(w => html`
-            <div style="font-size:var(--font-size-sm);color:var(--color-text-secondary);padding:3px 0;border-bottom:1px solid var(--color-border-primary);">
+            <div class="diag-issue-item">
               ${labels[w.kind] || w.kind} — ${w.file}${w.detail ? ` (${w.detail})` : ''}
             </div>
           `).join(''))}
@@ -223,21 +251,21 @@ class DiagnosticsModal extends HTMLElement {
 
   _renderIssueSection(title, items, severity, renderFn) {
     if (!items || items.length === 0) return '';
-    const color = severity === 'error' ? 'var(--color-accent-danger)' : 'var(--color-accent-warning)';
+    const dotClass = severity === 'error' ? 'diag-severity-dot--error' : 'diag-severity-dot--warning';
     return html`
-      <div style="margin-bottom:20px;">
-        <h4 style="font-size:var(--font-size-sm);color:var(--color-text-secondary);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:8px;display:flex;align-items:center;gap:8px;">
-          <span style="width:8px;height:8px;border-radius:50%;background:${color};flex-shrink:0;"></span>
+      <div class="diag-section">
+        <h4 class="diag-section-title">
+          <span class="diag-severity-dot ${dotClass}"></span>
           ${title}
-          <span style="font-size:var(--font-size-xs);color:var(--color-text-tertiary);">(${items.length})</span>
+          <span class="diag-section-count">(${items.length})</span>
         </h4>
-        <div style="background:var(--color-bg-tertiary);border-radius:var(--radius-md);padding:10px 14px;max-height:150px;overflow-y:auto;">
+        <div class="diag-issue-list">
           ${raw(items.slice(0, 50).map(item => html`
-            <div style="font-size:var(--font-size-sm);color:var(--color-text-secondary);padding:3px 0;border-bottom:1px solid var(--color-border-primary);">
+            <div class="diag-issue-item">
               ${raw(renderFn(item))}
             </div>
           `).join(''))}
-          ${items.length > 50 ? raw(html`<div style="font-size:var(--font-size-xs);color:var(--color-text-tertiary);padding:6px 0;">...و ${items.length - 50} مورد دیگر</div>`) : ''}
+          ${items.length > 50 ? raw(html`<div class="diag-issue-more">...و ${items.length - 50} مورد دیگر</div>`) : ''}
         </div>
       </div>
     `;

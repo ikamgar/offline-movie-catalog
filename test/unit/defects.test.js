@@ -2150,3 +2150,231 @@ describe('SEC-04 guard — no unescaped template interpolation in innerHTML', ()
       `Found unescaped $\${} in innerHTML templates (use html\`\` or esc()):\n${violations.join('\n')}`);
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// P4-S1 — Store recovery from failed /api/games with persisted game selection
+// ═══════════════════════════════════════════════════════════════════════════
+
+describe('P4-S1 — Store recovery from failed /api/games with persisted game selection', () => {
+  function createMockStorage(initial = {}) {
+    const map = new Map(Object.entries(initial));
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+      clear: () => map.clear()
+    };
+  }
+
+  it('recovers after a transient /api/games failure without losing persisted game UIDs or sending partial payloads', async () => {
+    const { Store } = await import('../../js/store.js');
+    const { default: syncClient } = await import('../../js/realtime/sync-client.js');
+
+    const origFetch = globalThis.fetch;
+    const origLocalStorage = globalThis.localStorage;
+    const origSend = syncClient.send;
+
+    const storage = createMockStorage({
+      mc_selectedMovies: JSON.stringify(['0001', 'game:god of war'])
+    });
+    globalThis.localStorage = storage;
+
+    const sentPayloads = [];
+    syncClient.send = (movies) => {
+      sentPayloads.push(movies.map(m => m.uid));
+    };
+
+    let gamesAttempts = 0;
+    globalThis.fetch = async (url) => {
+      if (url === '/api/movies') {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            movies: [{ uid: '0001', id: '0001', title: 'Inception', genres: ['Sci-Fi'] }]
+          })
+        };
+      }
+      if (url === '/api/games') {
+        gamesAttempts += 1;
+        if (gamesAttempts === 1) {
+          return { ok: false, status: 500 };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            games: [{ uid: 'game:god of war', title: 'God of War', platform: 'PS5' }]
+          })
+        };
+      }
+      return { ok: false, status: 404 };
+    };
+
+    const s = new Store();
+    s._gamesRetryDelayMs = 15;
+    try {
+      s._loadPreferences();
+
+      // Simulate cold-start WS state_sync arriving with empty uninitialized server state
+      s._pendingSelectionSync = true;
+
+      // 1. First /api/games request fails during loadCatalog()
+      await s.loadCatalog();
+
+      assert.equal(gamesAttempts, 1, 'initial /api/games attempt should have run');
+      assert.equal(s._gamesLoaded, false, '_gamesLoaded must remain false after failed /api/games');
+
+      // 2. Persisted game UID remains in localStorage and _selectedUids
+      assert.deepEqual(
+        JSON.parse(storage.getItem('mc_selectedMovies')),
+        ['0001', 'game:god of war'],
+        'persisted game UID must remain intact in localStorage'
+      );
+      assert.equal(s.isSelected('game:god of war'), true);
+
+      // 3. Pending selection is not destructively synchronized as a partial movie-only payload
+      assert.equal(sentPayloads.length, 0, 'must not send partial movie-only selection payload while game UID is unresolved');
+      assert.equal(s._pendingSelectionSync, true, 'selection sync must remain pending until retry resolves');
+
+      // Even if user toggles/re-syncs another movie while game is unresolved, partial payload is not sent
+      s.select('0001');
+      assert.equal(sentPayloads.length, 0, 'subsequent _syncSelectedMovies() must not send partial selection payload');
+
+      // 4. Subsequent bounded retry succeeds automatically
+      await new Promise(resolve => setTimeout(resolve, 60));
+
+      assert.equal(gamesAttempts, 2, 'scheduled retry must re-fetch /api/games');
+      assert.equal(s._gamesLoaded, true, '_gamesLoaded must become true after retry succeeds');
+      assert.equal(s._pendingSelectionSync, false, '_pendingSelectionSync must be cleared after retry succeeds');
+
+      // 5. Complete movie + game selection is now synchronized in order
+      assert.equal(sentPayloads.length, 1, 'syncClient.send must be called once complete selection resolves');
+      assert.deepEqual(sentPayloads[0], ['0001', 'game:god of war']);
+      assert.deepEqual(s.state.selectedMovies.map(m => m.uid), ['0001', 'game:god of war']);
+    } finally {
+      s._clearGamesRetry();
+      globalThis.fetch = origFetch;
+      globalThis.localStorage = origLocalStorage;
+      syncClient.send = origSend;
+    }
+  });
+
+  it('deduplicates concurrent fetchGames() retry requests and stops after bounded max retries (no infinite loop)', async () => {
+    const { Store } = await import('../../js/store.js');
+    const { default: syncClient } = await import('../../js/realtime/sync-client.js');
+
+    const origFetch = globalThis.fetch;
+    const origLocalStorage = globalThis.localStorage;
+    const origSend = syncClient.send;
+
+    const storage = createMockStorage({
+      mc_selectedMovies: JSON.stringify(['0001', 'game:god of war'])
+    });
+    globalThis.localStorage = storage;
+    syncClient.send = () => {};
+
+    let gamesAttempts = 0;
+    globalThis.fetch = async (url) => {
+      if (url === '/api/games') {
+        gamesAttempts += 1;
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return { ok: false, status: 503 };
+      }
+      return { ok: false, status: 404 };
+    };
+
+    const s = new Store();
+    s._gamesRetryDelayMs = 10;
+    s._maxGamesRetries = 3;
+    try {
+      s._loadPreferences();
+      s._moviesLoaded = true;
+
+      // 6. Concurrent retry requests are deduplicated
+      const [p1, p2, p3] = [s.fetchGames(), s.fetchGames(), s.fetchGames()];
+      assert.equal(p1, p2, 'concurrent fetchGames() calls must return the same in-flight promise');
+      assert.equal(p2, p3);
+      await Promise.all([p1, p2, p3]);
+      assert.equal(gamesAttempts, 1, 'concurrent calls must only trigger a single network request');
+
+      // 7. Wait long enough for all bounded retries (1 initial + 3 retries = 4 total attempts)
+      await new Promise(resolve => setTimeout(resolve, 180));
+
+      assert.equal(gamesAttempts, 4, 'must stop after 1 initial attempt + 3 bounded retries');
+      assert.equal(s._gamesRetryTimer, null, 'no further retry timer should be scheduled after max retries');
+      assert.equal(s._gamesLoaded, false, '_gamesLoaded must remain false when all retries fail');
+      assert.deepEqual(
+        JSON.parse(storage.getItem('mc_selectedMovies')),
+        ['0001', 'game:god of war'],
+        'persisted selection must remain intact even after max retries are exhausted'
+      );
+    } finally {
+      s._clearGamesRetry();
+      globalThis.fetch = origFetch;
+      globalThis.localStorage = origLocalStorage;
+      syncClient.send = origSend;
+    }
+  });
+
+  it('preserves existing successful cold-start behavior when /api/movies and /api/games both succeed', async () => {
+    const { Store } = await import('../../js/store.js');
+    const { default: syncClient } = await import('../../js/realtime/sync-client.js');
+
+    const origFetch = globalThis.fetch;
+    const origLocalStorage = globalThis.localStorage;
+    const origSend = syncClient.send;
+
+    const storage = createMockStorage({
+      mc_selectedMovies: JSON.stringify(['0001', 'game:god of war'])
+    });
+    globalThis.localStorage = storage;
+
+    const sentPayloads = [];
+    syncClient.send = (movies) => {
+      sentPayloads.push(movies.map(m => m.uid));
+    };
+
+    let gamesAttempts = 0;
+    globalThis.fetch = async (url) => {
+      if (url === '/api/movies') {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            movies: [{ uid: '0001', id: '0001', title: 'Inception', genres: ['Sci-Fi'] }]
+          })
+        };
+      }
+      if (url === '/api/games') {
+        gamesAttempts += 1;
+        return {
+          ok: true,
+          json: async () => ({
+            games: [{ uid: 'game:god of war', title: 'God of War', platform: 'PS5' }]
+          })
+        };
+      }
+      return { ok: false, status: 404 };
+    };
+
+    const s = new Store();
+    try {
+      s._loadPreferences();
+      s._pendingSelectionSync = true;
+
+      // 8. Existing successful cold-start behavior remains intact
+      await s.loadCatalog();
+
+      assert.equal(gamesAttempts, 1, 'should fetch /api/games exactly once on successful cold start');
+      assert.equal(s._gamesLoaded, true);
+      assert.equal(s._gamesRetryTimer, null);
+      assert.equal(s._pendingSelectionSync, false);
+      assert.deepEqual(s.state.selectedMovies.map(m => m.uid), ['0001', 'game:god of war']);
+      assert.deepEqual(sentPayloads, [['0001', 'game:god of war']]);
+    } finally {
+      s._clearGamesRetry();
+      globalThis.fetch = origFetch;
+      globalThis.localStorage = origLocalStorage;
+      syncClient.send = origSend;
+    }
+  });
+});
+

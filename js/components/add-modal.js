@@ -28,9 +28,132 @@ import { trapFocus } from '../utils/dialog.js';
 import { normalizeFa } from '../utils/text.js';
 import { config } from '../config.js';
 
-const MAX_POSTER_BYTES = 30 * 1024 * 1024;
-const DOWNSCALE_MAX_SIDE = 1400;
-const DOWNSCALE_QUALITY = 0.85;
+export const MAX_POSTER_BYTES = 30 * 1024 * 1024;
+export const MAX_BACKEND_POSTER_BYTES = 8 * 1024 * 1024;
+export const DOWNSCALE_MAX_SIDE = 1400;
+export const DOWNSCALE_QUALITY = 0.85;
+
+/**
+ * Re-encode poster: longest side ≤ 1400px, JPEG q0.85 (WebP when the image
+ * actually has transparency and the browser can encode it). Rejects
+ * undecodable files (the caller shows a Persian message).
+ * If no dimension downscaling is needed (scale === 1) and re-encoding would
+ * inflate an already-small image (encodedBytes >= file.size), preserves the
+ * original validated data URL so tiny PNG/WebP assets are not bloated.
+ * The File is read as a data: URL — the app CSP is `img-src 'self' data:`,
+ * which blocks the blob: URLs a naive implementation would use.
+ */
+export function downscalePoster(file) {
+  return new Promise((resolve, reject) => {
+    const failLocal = (err) => reject(err || new Error('poster decode failed'));
+    const reader = new FileReader();
+    reader.onerror = () => failLocal();
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => failLocal();
+      img.onload = () => {
+        try {
+          const nw = img.naturalWidth;
+          const nh = img.naturalHeight;
+          if (!nw || !nh) {
+            failLocal(new Error('invalid image dimensions'));
+            return;
+          }
+          const scale = Math.min(1, DOWNSCALE_MAX_SIDE / Math.max(nw, nh));
+          const w = Math.max(1, Math.round(nw * scale));
+          const h = Math.max(1, Math.round(nh * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+
+          let hasAlpha = false;
+          if (file.type !== 'image/jpeg') {
+            const data = ctx.getImageData(0, 0, w, h).data;
+            for (let i = 3; i < data.length; i += 4) {
+              if (data[i] < 255) {
+                hasAlpha = true;
+                break;
+              }
+            }
+          }
+
+          let mime = 'image/jpeg';
+          if (hasAlpha) {
+            const webp = canvas.toDataURL('image/webp', DOWNSCALE_QUALITY);
+            if (webp.startsWith('data:image/webp')) mime = 'image/webp';
+          }
+          const encodedUrl = canvas.toDataURL(mime, DOWNSCALE_QUALITY);
+          const b64 = encodedUrl.split(',')[1] || '';
+          const encodedBytes = Math.floor(b64.length * 3 / 4);
+
+          if (scale === 1 && typeof file.size === 'number' && file.size > 0 &&
+              encodedBytes >= file.size && typeof reader.result === 'string') {
+            resolve({
+              dataUrl: reader.result,
+              bytes: file.size,
+              width: nw,
+              height: nh,
+              downscaled: false
+            });
+            return;
+          }
+
+          resolve({
+            dataUrl: encodedUrl,
+            bytes: encodedBytes,
+            width: w,
+            height: h,
+            downscaled: true
+          });
+        } catch (err) {
+          failLocal(err);
+        }
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+const TYPE_META = {
+  Movie: {
+    noun: 'فیلم',
+    modalTitle: 'افزودن فیلم جدید',
+    posterLabel: 'پوستر فیلم',
+    titlePlaceholder: 'نام فیلم',
+    requiresYear: true
+  },
+  Animation: {
+    noun: 'انیمیشن',
+    modalTitle: 'افزودن انیمیشن جدید',
+    posterLabel: 'پوستر انیمیشن',
+    titlePlaceholder: 'نام انیمیشن',
+    requiresYear: false
+  },
+  Iranian: {
+    noun: 'فیلم ایرانی',
+    modalTitle: 'افزودن فیلم ایرانی جدید',
+    posterLabel: 'پوستر فیلم ایرانی',
+    titlePlaceholder: 'نام فیلم ایرانی',
+    requiresYear: false
+  },
+  Series: {
+    noun: 'سریال',
+    modalTitle: 'افزودن سریال جدید',
+    posterLabel: 'پوستر سریال',
+    titlePlaceholder: 'نام سریال',
+    requiresYear: false
+  },
+  Game: {
+    noun: 'بازی',
+    modalTitle: 'افزودن بازی جدید',
+    posterLabel: 'پوستر بازی',
+    titlePlaceholder: 'نام بازی',
+    requiresYear: false
+  }
+};
 
 class AddModal extends HTMLElement {
   constructor() {
@@ -45,14 +168,32 @@ class AddModal extends HTMLElement {
     this._previewSeq = 0;
   }
 
+  _getTypeMeta(type) {
+    return TYPE_META[type] || TYPE_META.Movie;
+  }
+
+  disconnectedCallback() {
+    clearTimeout(this._previewTimer);
+    if (this._releaseFocus) {
+      this._releaseFocus({ restoreFocus: false });
+      this._releaseFocus = null;
+    }
+  }
+
   show() {
     this.classList.remove('hidden');
     this._loadGenres();
     this.render();
-    this._releaseFocus = trapFocus(this.querySelector('#addModal'), {
-      onClose: () => this.hide()
-    });
-    document.body.style.overflow = 'hidden';
+    const dialog = this.querySelector('#addModalDialog');
+    if (this._releaseFocus) {
+      this._releaseFocus.updateContainer(dialog);
+    } else {
+      this._releaseFocus = trapFocus(dialog, {
+        onClose: () => this.hide(),
+        lockScroll: true,
+        fallbackFocus: () => document.getElementById('addMovieBtn') || document.getElementById('adminPanelBtn')
+      });
+    }
   }
 
   hide() {
@@ -66,7 +207,6 @@ class AddModal extends HTMLElement {
       this._releaseFocus();
       this._releaseFocus = null;
     }
-    document.body.style.overflow = '';
   }
 
   _loadGenres() {
@@ -78,21 +218,22 @@ class AddModal extends HTMLElement {
     // the manager can still switch chips freely (P6c E4).
     const gamesMode = store.state.mediaMode === 'games';
     const defaultType = gamesMode ? 'Game' : 'Movie';
+    const meta = this._getTypeMeta(defaultType);
     this.innerHTML = html`
       <div class="edit-modal-backdrop" id="addBackdrop">
-        <div class="edit-modal" id="addModal" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
+        <div class="edit-modal" id="addModalDialog" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
           <div class="edit-modal-header">
-            <h2 class="edit-modal-title" id="addModalTitle">افزودن فیلم جدید</h2>
-            <button class="edit-modal-close modal-close" id="addClose" title="بستن" aria-label="بستن">
+            <h2 class="edit-modal-title" id="addModalTitle">${meta.modalTitle}</h2>
+            <button type="button" class="edit-modal-close modal-close" id="addClose" title="بستن" aria-label="بستن">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
               </svg>
             </button>
           </div>
-          <form class="edit-modal-body" id="addForm">
+          <form class="edit-modal-body" id="addForm" novalidate>
             <div class="edit-form-group">
-              <label>پوستر فیلم <span class="required">*</span></label>
-              <div class="poster-upload-area" id="posterUploadArea">
+              <label id="addPosterLabel">${meta.posterLabel} <span class="required">*</span></label>
+              <div class="poster-upload-area" id="posterUploadArea" role="button" tabindex="0" aria-label="انتخاب یا کشیدن تصویر پوستر">
                 <div class="poster-preview" id="posterPreview">
                   <div class="poster-placeholder">
                     <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -110,11 +251,11 @@ class AddModal extends HTMLElement {
             <div class="edit-form-group">
               <label>نوع محتوا <span class="required">*</span></label>
               <div class="type-selector" id="typeSelector">
-                <button type="button" class="type-btn${defaultType === 'Movie' ? ' active' : ''}" data-type="Movie">فیلم</button>
-                <button type="button" class="type-btn${defaultType === 'Animation' ? ' active' : ''}" data-type="Animation">انیمیشن</button>
-                <button type="button" class="type-btn${defaultType === 'Iranian' ? ' active' : ''}" data-type="Iranian">ایرانی</button>
-                <button type="button" class="type-btn${defaultType === 'Series' ? ' active' : ''}" data-type="Series">سریال</button>
-                <button type="button" class="type-btn${defaultType === 'Game' ? ' active' : ''}" data-type="Game">بازی</button>
+                <button type="button" class="type-btn${defaultType === 'Movie' ? ' active' : ''}" data-type="Movie" aria-pressed="${defaultType === 'Movie' ? 'true' : 'false'}">فیلم</button>
+                <button type="button" class="type-btn${defaultType === 'Animation' ? ' active' : ''}" data-type="Animation" aria-pressed="${defaultType === 'Animation' ? 'true' : 'false'}">انیمیشن</button>
+                <button type="button" class="type-btn${defaultType === 'Iranian' ? ' active' : ''}" data-type="Iranian" aria-pressed="${defaultType === 'Iranian' ? 'true' : 'false'}">ایرانی</button>
+                <button type="button" class="type-btn${defaultType === 'Series' ? ' active' : ''}" data-type="Series" aria-pressed="${defaultType === 'Series' ? 'true' : 'false'}">سریال</button>
+                <button type="button" class="type-btn${defaultType === 'Game' ? ' active' : ''}" data-type="Game" aria-pressed="${defaultType === 'Game' ? 'true' : 'false'}">بازی</button>
               </div>
               <input type="hidden" id="contentType" name="type" value="${defaultType}">
             </div>
@@ -140,8 +281,8 @@ class AddModal extends HTMLElement {
             </div>
 
             <div class="edit-form-group">
-              <label for="addTitle">عنوان <span class="required">*</span></label>
-              <input type="text" id="addTitle" name="title" required placeholder="نام فیلم">
+              <label for="addTitle" id="addTitleLabel">عنوان <span class="required">*</span></label>
+              <input type="text" id="addTitle" name="title" required placeholder="${meta.titlePlaceholder}">
             </div>
 
             <div class="edit-form-group" id="yearFieldGroup">
@@ -208,7 +349,7 @@ class AddModal extends HTMLElement {
     this.querySelector('#addBackdrop').addEventListener('click', (e) => {
       if (e.target === e.currentTarget) this.hide();
     });
-    this.querySelector('#addModal').addEventListener('click', (e) => e.stopPropagation());
+    this.querySelector('#addModalDialog').addEventListener('click', (e) => e.stopPropagation());
 
     this.querySelector('#addForm').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -219,6 +360,12 @@ class AddModal extends HTMLElement {
     const posterInput = this.querySelector('#posterInput');
 
     uploadArea.addEventListener('click', () => posterInput.click());
+    uploadArea.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        posterInput.click();
+      }
+    });
     uploadArea.addEventListener('dragover', (e) => {
       e.preventDefault();
       uploadArea.classList.add('dragover');
@@ -243,8 +390,12 @@ class AddModal extends HTMLElement {
 
     this.querySelectorAll('.type-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        this.querySelectorAll('.type-btn').forEach(b => b.classList.remove('active'));
+        this.querySelectorAll('.type-btn').forEach(b => {
+          b.classList.remove('active');
+          b.setAttribute('aria-pressed', 'false');
+        });
         btn.classList.add('active');
+        btn.setAttribute('aria-pressed', 'true');
         this.querySelector('#contentType').value = btn.dataset.type;
         this._updateIdPreview();
         this._updateFilenamePreview();
@@ -303,59 +454,8 @@ class AddModal extends HTMLElement {
     }
   }
 
-  /**
-   * Always re-encode: longest side ≤ 1400px, JPEG q0.85 (WebP when the image
-   * actually has transparency and the browser can encode it). Rejects
-   * undecodable files (the caller shows a Persian toast).
-   * The File is read as a data: URL — the app CSP is `img-src 'self' data:`,
-   * which blocks the blob: URLs a naive implementation would use.
-   */
   _downscalePoster(file) {
-    return new Promise((resolve, reject) => {
-      const failLocal = (err) => reject(err || new Error('poster decode failed'));
-      const reader = new FileReader();
-      reader.onerror = () => failLocal();
-      reader.onload = () => {
-        const img = new Image();
-        img.onerror = () => failLocal();
-        img.onload = () => {
-          try {
-            const scale = Math.min(1, DOWNSCALE_MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
-            const w = Math.max(1, Math.round(img.naturalWidth * scale));
-            const h = Math.max(1, Math.round(img.naturalHeight * scale));
-            const canvas = document.createElement('canvas');
-            canvas.width = w;
-            canvas.height = h;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0, w, h);
-
-            let hasAlpha = false;
-            if (file.type !== 'image/jpeg') {
-              const data = ctx.getImageData(0, 0, w, h).data;
-              for (let i = 3; i < data.length; i += 4) {
-                if (data[i] < 255) {
-                  hasAlpha = true;
-                  break;
-                }
-              }
-            }
-
-            let mime = 'image/jpeg';
-            if (hasAlpha) {
-              const webp = canvas.toDataURL('image/webp', DOWNSCALE_QUALITY);
-              if (webp.startsWith('data:image/webp')) mime = 'image/webp';
-            }
-            const dataUrl = canvas.toDataURL(mime, DOWNSCALE_QUALITY);
-            const b64 = dataUrl.split(',')[1] || '';
-            resolve({ dataUrl, bytes: Math.floor(b64.length * 3 / 4) });
-          } catch (err) {
-            failLocal(err);
-          }
-        };
-        img.src = reader.result;
-      };
-      reader.readAsDataURL(file);
-    });
+    return downscalePoster(file);
   }
 
   async _updateIdPreview() {
@@ -393,7 +493,12 @@ class AddModal extends HTMLElement {
   _updateFieldVisibility() {
     const type = this.querySelector('#contentType').value;
     const isGame = type === 'Game';
+    const meta = this._getTypeMeta(type);
+    const modalTitle = this.querySelector('#addModalTitle');
+    const posterLabel = this.querySelector('#addPosterLabel');
+    const titleInput = this.querySelector('#addTitle');
     const yearLabel = this.querySelector('#addYearLabel');
+    const yearInput = this.querySelector('#addYear');
     const idGroup = this.querySelector('#idFieldGroup');
     const yearGroup = this.querySelector('#yearFieldGroup');
     const genreGroup = this.querySelector('#genreFieldGroup');
@@ -401,8 +506,27 @@ class AddModal extends HTMLElement {
     const plotGroup = this.querySelector('#plotFieldGroup');
     const platformGroup = this.querySelector('#platformFieldGroup');
 
-    if (type === 'Movie') {
-      yearLabel.innerHTML = 'سال انتشار <span class="required">*</span>';
+    if (modalTitle) {
+      modalTitle.textContent = meta.modalTitle;
+    }
+    if (posterLabel) {
+      posterLabel.innerHTML = `${meta.posterLabel} <span class="required">*</span>`;
+    }
+    if (titleInput) {
+      titleInput.placeholder = meta.titlePlaceholder;
+    }
+    if (yearLabel) {
+      yearLabel.innerHTML = meta.requiresYear
+        ? 'سال انتشار <span class="required">*</span>'
+        : 'سال انتشار';
+    }
+    if (yearInput) {
+      yearInput.required = meta.requiresYear;
+      if (meta.requiresYear) {
+        yearInput.setAttribute('aria-required', 'true');
+      } else {
+        yearInput.removeAttribute('aria-required');
+      }
     }
 
     // Games carry platforms instead of id/year/genre/imdb/plot (P6c E4);
@@ -537,6 +661,7 @@ class AddModal extends HTMLElement {
   async _handleSubmit() {
     const type = this.querySelector('#contentType').value;
     const isGame = type === 'Game';
+    const meta = this._getTypeMeta(type);
     const title = this.querySelector('#addTitle').value.trim();
     const year = this.querySelector('#addYear').value ? parseInt(this.querySelector('#addYear').value) : null;
     const id = this.querySelector('#addId').value.trim();
@@ -554,7 +679,7 @@ class AddModal extends HTMLElement {
     });
 
     if (!title) {
-      showToast('عنوان فیلم الزامی است', 'error');
+      showToast(`عنوان ${meta.noun} الزامی است`, 'error');
       return;
     }
 
@@ -568,15 +693,14 @@ class AddModal extends HTMLElement {
       return;
     }
 
-    if (type === 'Movie') {
-      if (!year) {
-        showToast('سال انتشار برای فیلم الزامی است', 'error');
-        return;
-      }
-      if (genres.length === 0) {
-        showToast('حداقل یک ژانر برای فیلم الزامی است', 'error');
-        return;
-      }
+    if (meta.requiresYear && !year) {
+      showToast(`سال انتشار برای ${meta.noun} الزامی است`, 'error');
+      return;
+    }
+
+    if (type === 'Movie' && genres.length === 0) {
+      showToast('حداقل یک ژانر برای فیلم الزامی است', 'error');
+      return;
     }
 
     const payload = isGame
@@ -603,6 +727,7 @@ class AddModal extends HTMLElement {
 
   async _performSubmit(payload) {
     const isGame = payload.type === 'Game';
+    const meta = this._getTypeMeta(payload.type);
     const movieData = isGame
       ? {
           title: payload.title,
@@ -643,7 +768,7 @@ class AddModal extends HTMLElement {
       }
 
       if (data.success) {
-        showToast(isGame ? 'بازی با موفقیت اضافه شد' : 'فیلم با موفقیت اضافه شد', 'success');
+        showToast(`${meta.noun} با موفقیت اضافه شد`, 'success');
         this.hide();
         await store.loadCatalog();
         // Games never ride the movie catalog fetch — refetch them explicitly (E4)
@@ -652,7 +777,7 @@ class AddModal extends HTMLElement {
         // api() already toasted the session message and dropped us to
         // customer mode (FE-08) — the raw UNAUTHORIZED code must not leak.
       } else {
-        showToast(data.error || (isGame ? 'خطا در افزودن بازی' : 'خطا در افزودن فیلم'), 'error');
+        showToast(data.error || `خطا در افزودن ${meta.noun}`, 'error');
       }
     } catch {
       showToast('خطا در اتصال به سرور', 'error');

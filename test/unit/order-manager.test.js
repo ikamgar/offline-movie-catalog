@@ -409,4 +409,103 @@ describe('OrderManager', () => {
     const om = new OrderManager(ordersPath);
     assert.equal(om.undoDeleteOrder('order-9999'), null);
   });
+
+  // ── P5-Step6 (P5-AUDIT-06): Game platforms sanitization and persistence ──
+
+  it('P5-Step6: persists single PS4 and PS5 platforms and reloads from disk', () => {
+    const om = new OrderManager(ordersPath);
+    const order = om.createOrder([
+      { uid: 'game:god of war', title: 'God of War', type: 'Game', poster: '/api/game-poster/god%20of%20war', platforms: ['PS4'] },
+      { uid: 'game:demon souls', title: "Demon's Souls", type: 'Game', poster: '/api/game-poster/demon%20souls', platforms: ['PS5'] }
+    ], 'admin');
+
+    assert.deepEqual(order.movies[0].platforms, ['PS4']);
+    assert.deepEqual(order.movies[1].platforms, ['PS5']);
+
+    const om2 = new OrderManager(ordersPath);
+    const reloaded = om2.getOrder(order.id);
+    assert.ok(reloaded, 'order reloads from disk');
+    assert.deepEqual(reloaded.movies[0].platforms, ['PS4']);
+    assert.deepEqual(reloaded.movies[1].platforms, ['PS5']);
+  });
+
+  it('P5-Step6: deduplicates, sorts deterministically (PS4 then PS5), and rejects invalid platforms', () => {
+    const om = new OrderManager(ordersPath);
+    const order = om.createOrder([
+      {
+        uid: 'game:ghost rider',
+        title: 'Ghost Rider',
+        type: 'Game',
+        poster: '/api/game-poster/ghost%20rider',
+        platforms: ['PS5', 'PS4', 'PS4', 'PS6', 'PC', 123, null]
+      },
+      {
+        uid: 'game:invalid only',
+        title: 'Invalid Only',
+        type: 'Game',
+        poster: '/api/game-poster/invalid',
+        platforms: ['PS6', 'Xbox']
+      },
+      {
+        uid: 'game:empty list',
+        title: 'Empty List',
+        type: 'Game',
+        poster: '/api/game-poster/empty',
+        platforms: []
+      },
+      {
+        uid: 'game:missing platforms',
+        title: 'Missing Platforms',
+        type: 'Game',
+        poster: '/api/game-poster/missing'
+      }
+    ], 'admin');
+
+    assert.deepEqual(order.movies[0].platforms, ['PS4', 'PS5']);
+    assert.equal('platforms' in order.movies[1], false, 'all-invalid platforms must not create platforms property');
+    assert.equal('platforms' in order.movies[2], false, 'empty platforms must not create platforms property');
+    assert.equal('platforms' in order.movies[3], false, 'missing platforms must not create platforms property');
+  });
+
+  it('P5-Step6: non-Game snapshots keep the exact 7-key contract even if platforms is supplied', () => {
+    const om = new OrderManager(ordersPath);
+    const order = om.createOrder([
+      { uid: '0001', id: '0001', title: 'Heat', year: 1995, type: 'Movie', poster: '/api/poster/0001', genres: ['Action'], platforms: ['PS4', 'PS5'] },
+      { uid: 'series:dark', id: null, title: 'Dark', year: null, type: 'Series', poster: '/api/poster/dark', genres: [], platforms: ['PS5'] }
+    ], 'admin');
+
+    for (const m of order.movies) {
+      assert.deepEqual(Object.keys(m).sort(), [
+        'genres', 'id', 'poster', 'title', 'type', 'uid', 'year'
+      ].sort());
+      assert.equal('platforms' in m, false);
+    }
+  });
+
+  it('P5-Step6: legacy persisted Game snapshots without platforms remain readable without adding platforms: []', () => {
+    fs.writeFileSync(ordersPath, JSON.stringify({
+      version: 1,
+      nextNumber: 2,
+      orders: [{
+        id: 'order-0001',
+        number: 1,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        createdBy: 'admin',
+        status: 'done',
+        customerName: '',
+        note: '',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        movies: [
+          { uid: 'game:legacy game', id: '', title: 'Legacy Game', year: null, type: 'Game', poster: '/api/game-poster/legacy%20game', genres: [] }
+        ]
+      }]
+    }));
+
+    const om = new OrderManager(ordersPath);
+    const loaded = om.getOrder('order-0001');
+    assert.ok(loaded);
+    assert.equal(loaded.movies.length, 1);
+    assert.equal(loaded.movies[0].title, 'Legacy Game');
+    assert.equal('platforms' in loaded.movies[0], false, 'legacy Game snapshot must not gain an empty platforms property');
+  });
 });
