@@ -6,7 +6,7 @@
  * Changelog: realtime architecture update
  */
 
-import { sortMovies, compareMovies, compareAllMovies, faCollator } from './utils/sort.js';
+import { sortMovies, compareMovies, compareAllMovies, compareGames } from './utils/sort.js';
 import { buildSearchIndex, searchItems } from './utils/search.js';
 import { idOrTitle } from './utils/helpers.js';
 import { buildOrdersCsv } from './utils/csv.js';
@@ -1201,14 +1201,12 @@ class Store {
         result = result.filter(g => g.platforms.includes('PS5'));
       }
 
-      // Search — normalised, ranked (P5a/D2); sort only the MATCHES with the
-      // shared fa collator as tie-break, so the full list is never re-sorted
+      // Search — normalised, ranked (P5a/D2); sort only the MATCHES with
+      // compareGames as tie-break, so the full list is never re-sorted
       if (searchQuery.trim()) {
-        result = searchItems(result, this._gameSearchIndex, searchQuery,
-          (a, b) => faCollator.compare(a.title, b.title));
+        result = searchItems(result, this._gameSearchIndex, searchQuery, compareGames);
       } else {
-        // Sort alphabetically by title (shared fa collator — P5a/D3)
-        result.sort((a, b) => faCollator.compare(a.title, b.title));
+        result.sort(compareGames);
       }
 
       this._set({ filteredMovies: result });

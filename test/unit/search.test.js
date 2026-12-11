@@ -215,6 +215,53 @@ describe('js/utils/search.js', () => {
       // without tieBreak the input order survives (stability)
       assert.deepEqual(search.searchItems(two, idx, '2020').map(m => m.uid), ['y', 'x']);
     });
+
+    it('All-catalog tieBreak keeps relevance primary and orders equal-rank mixed types by year DESC → ID DESC → Series title', async () => {
+      const { compareAllMovies } = await import('../../js/utils/sort.js');
+      const items = [
+        { uid: 'contains-newest', id: '0999', title: 'Legend of Matrix', year: 2026, genres: [], type: 'Movie' },
+        { uid: 'prefix-older', id: '0010', title: 'Matrix Revolutions', year: 2003, genres: [], type: 'Movie' },
+        { uid: 'eq-iranian', id: '0500', title: 'Matrix Iran', year: 2024, genres: ['Matrix'], type: 'Iranian' },
+        { uid: 'eq-movie', id: '0100', title: 'The Matrix Story', year: 2024, genres: ['Matrix'], type: 'Movie' },
+        { uid: 'eq-series-b', id: null, title: 'The Matrix Chronicles', year: 2024, genres: ['Matrix'], type: 'Series' },
+        { uid: 'eq-series-a', id: null, title: 'Matrix Animatrix', year: 2024, genres: ['Matrix'], type: 'Series' }
+      ];
+      const idx = search.buildSearchIndex(items);
+      const res = search.searchItems(items, idx, 'matrix', compareAllMovies);
+      // Rank 1 (title starts with "matrix") beats Rank 2 (contains "matrix"), even though Rank 2 has newer year 2026
+      assert.deepEqual(
+        res.map(m => m.uid),
+        ['eq-iranian', 'eq-series-a', 'prefix-older', 'contains-newest', 'eq-movie', 'eq-series-b']
+      );
+    });
+
+    it('category-specific tieBreak preserves compareMovies (Iranian ID DESC ignoring year)', async () => {
+      const { compareMovies } = await import('../../js/utils/sort.js');
+      const iranianSubset = [
+        { uid: 'i-new-low-id', id: '0005', title: 'قصه جدید', year: 2026, genres: [], type: 'Iranian' },
+        { uid: 'i-old-high-id', id: '0900', title: 'قصه قدیمی', year: 2005, genres: [], type: 'Iranian' }
+      ];
+      const idx = search.buildSearchIndex(iranianSubset);
+      const res = search.searchItems(iranianSubset, idx, 'قصه', compareMovies);
+      assert.deepEqual(res.map(m => m.uid), ['i-old-high-id', 'i-new-low-id']);
+    });
+
+    it('Games tieBreak keeps relevance primary and orders equal-rank games by year DESC then title ASC', async () => {
+      const { compareGames } = await import('../../js/utils/sort.js');
+      const games = [
+        { uid: 'game:prefix-old', title: 'Horizon Zero Dawn', year: 2017, platforms: ['PS4'], type: 'Game' },
+        { uid: 'game:contains-new', title: 'Forza Horizon 5', year: 2025, platforms: ['PS5'], type: 'Game' },
+        { uid: 'game:contains-2022', title: 'Cyber Horizon', year: 2022, platforms: ['PS5'], type: 'Game' },
+        { uid: 'game:contains-noyear', title: 'Alpha Horizon', year: null, platforms: ['PS4'], type: 'Game' }
+      ];
+      const idx = search.buildSearchIndex(games);
+      const res = search.searchItems(games, idx, 'horizon', compareGames);
+      // Title-prefix ('Horizon Zero Dawn') outranks contains; equal-rank contains order by year DESC (2025 -> 2022 -> null)
+      assert.deepEqual(
+        res.map(g => g.uid),
+        ['game:prefix-old', 'game:contains-new', 'game:contains-2022', 'game:contains-noyear']
+      );
+    });
   });
 
   describe('20k fixture — main-thread search measurement (worker decision)', () => {

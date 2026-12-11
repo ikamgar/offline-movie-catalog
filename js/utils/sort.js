@@ -43,13 +43,57 @@ function numericId(id) {
  *   "Breaking Bad"    → "breaking bad"
  */
 function normalizedSeriesTitle(title) {
-  if (!title) return '';
-  let t = title.toLowerCase().trim();
+  if (title === null || title === undefined || title === '') return '';
+  let t = String(title).toLowerCase().trim();
   // Strip leading articles (English)
   t = t.replace(/^(the|a|an)\s+/i, '');
   // Strip leading articles (Persian)
   t = t.replace(/^(یک|آن)\s+/i, '');
   return t.trim();
+}
+
+/**
+ * Normalize a production year to a positive finite number, or 0 when missing,
+ * empty, invalid, non-positive, or NaN so empty/invalid/zero years always sort
+ * after valid positive years.
+ */
+function normalizedYear(year) {
+  if (typeof year === 'number') {
+    return Number.isFinite(year) && year > 0 ? year : 0;
+  }
+  if (typeof year === 'string') {
+    const trimmed = year.trim();
+    if (!trimmed) return 0;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  return 0;
+}
+
+function compareTitleDeterministic(a, b, { normalizeFirst = true } = {}) {
+  const rawA = String(a?.title ?? '').trim();
+  const rawB = String(b?.title ?? '').trim();
+
+  if (normalizeFirst) {
+    const normCmp = faCollator.compare(normalizedSeriesTitle(rawA), normalizedSeriesTitle(rawB));
+    if (normCmp !== 0) return normCmp;
+  }
+
+  const rawCmp = faCollator.compare(rawA, rawB);
+  if (rawCmp !== 0) return rawCmp;
+
+  if (!normalizeFirst) {
+    const normCmp = faCollator.compare(normalizedSeriesTitle(rawA), normalizedSeriesTitle(rawB));
+    if (normCmp !== 0) return normCmp;
+  }
+
+  if (rawA !== rawB) return rawA < rawB ? -1 : 1;
+
+  const uidA = String(a?.uid ?? '');
+  const uidB = String(b?.uid ?? '');
+  if (uidA !== uidB) return uidA < uidB ? -1 : 1;
+
+  return 0;
 }
 
 // ─── Type Comparators ────────────────────────────────────────────────────────
@@ -95,24 +139,11 @@ function compareSeries(a, b) {
   return faCollator.compare(ta, tb);
 }
 
-// ─── Type Priority for "All Movies" ─────────────────────────────────────────
-
-/**
- * Type priority for "All Movies" view.
- * Lower number = higher priority (appears first).
- */
-const TYPE_PRIORITY = {
-  'Movie': 0,
-  'Iranian': 1,
-  'Animation': 2,
-  'Series': 3
-};
-
 // ─── Main Sorting Entry Point ────────────────────────────────────────────────
 
 /**
  * Compare two movies using type-aware logic.
- * This is the single comparator used everywhere.
+ * Used for category-specific views.
  *
  * Stable: if a and b are equal according to type rules, returns 0
  * (preserves insertion order in stable sort implementations).
@@ -139,17 +170,39 @@ function compareMovies(a, b) {
 }
 
 /**
- * Compare two movies for "All Movies" view.
- * Groups by type priority: Movie → Iranian → Animation → Series.
- * Within each group, uses the existing type-specific comparator.
+ * Compare two catalog items for the global "All" view (and All-catalog search tie-breaks).
+ * Total-order comparator with no type-based grouping:
+ *   1. Valid positive production year descending (missing/empty/invalid/zero at the end)
+ *   2. ID-bearing items before items without numeric IDs, then numeric ID descending
+ *   3. Normalized title via faCollator, with raw-title & uid deterministic fallbacks
  */
 function compareAllMovies(a, b) {
-  const pa = TYPE_PRIORITY[a.type] ?? 4;
-  const pb = TYPE_PRIORITY[b.type] ?? 4;
+  const ya = normalizedYear(a?.year);
+  const yb = normalizedYear(b?.year);
+  if (ya !== yb) return yb - ya;
 
-  if (pa !== pb) return pa - pb;
+  const na = numericId(a?.id);
+  const nb = numericId(b?.id);
+  const hasIdA = na >= 0;
+  const hasIdB = nb >= 0;
+  if (hasIdA !== hasIdB) return hasIdA ? -1 : 1;
+  if (hasIdA && na !== nb) return nb - na;
 
-  return compareMovies(a, b);
+  return compareTitleDeterministic(a, b, { normalizeFirst: true });
+}
+
+/**
+ * Compare two games for the Games catalog and platform views:
+ *   1. Valid positive production year descending (missing/empty/invalid/zero at the end)
+ *   2. Persian-aware alphabetical title ascending (faCollator)
+ *   3. Normalized title & raw/uid deterministic fallbacks
+ */
+function compareGames(a, b) {
+  const ya = normalizedYear(a?.year);
+  const yb = normalizedYear(b?.year);
+  if (ya !== yb) return yb - ya;
+
+  return compareTitleDeterministic(a, b, { normalizeFirst: false });
 }
 
 /**
@@ -180,11 +233,13 @@ export {
   faCollator,
   numericId,
   normalizedSeriesTitle,
+  normalizedYear,
   compareMovie,
   compareIranian,
   compareSeries,
   compareMovies,
   compareAllMovies,
+  compareGames,
   sortMovies,
   getMovieComparator
 };
