@@ -1,0 +1,91 @@
+name: Windows x64 Package
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  package-windows-x64:
+    name: Build & Verify Windows x64 Package
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PINNED_NODE_VERSION: "22.23.5"
+      PINNED_NODE_SHA256: "247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pinned Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.PINNED_NODE_VERSION }}
+          cache: npm
+
+      - name: Install repository dependencies for CI checks
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Prepare Windows x64 package
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP 'stage\MovieCatalog-Windows-x64'
+          & scripts/windows/prepare-package.ps1 `
+            -OutputDir $stageDir `
+            -NodeVersion $env:PINNED_NODE_VERSION `
+            -NodeSha256 $env:PINNED_NODE_SHA256 `
+            -BaselineCommit $env:GITHUB_SHA
+
+      - name: Verify Windows x64 package
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP 'stage\MovieCatalog-Windows-x64'
+          & scripts/windows/verify-package.ps1 `
+            -PackageDir $stageDir `
+            -ExpectedNodeVersion $env:PINNED_NODE_VERSION `
+            -ExpectedNodeSha256 $env:PINNED_NODE_SHA256 `
+            -RequireSharp
+
+      - name: Run bounded Windows smoke test
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP 'stage\MovieCatalog-Windows-x64'
+          & scripts/windows/smoke-test.ps1 -PackageDir $stageDir
+
+      - name: Re-verify staged package cleanliness before archive
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP 'stage\MovieCatalog-Windows-x64'
+          & scripts/windows/verify-package.ps1 `
+            -PackageDir $stageDir `
+            -ExpectedNodeVersion $env:PINNED_NODE_VERSION `
+            -ExpectedNodeSha256 $env:PINNED_NODE_SHA256 `
+            -RequireSharp
+
+      - name: Compress Windows x64 package artifact
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP 'stage\MovieCatalog-Windows-x64'
+          $zipPath = Join-Path $env:RUNNER_TEMP 'MovieCatalog-v6.0.1-windows-x64-package.zip'
+          if (Test-Path -LiteralPath $zipPath) {
+            Remove-Item -LiteralPath $zipPath -Force
+          }
+          Compress-Archive -LiteralPath $stageDir -DestinationPath $zipPath -CompressionLevel Optimal
+          $zipItem = Get-Item -LiteralPath $zipPath
+          Write-Host "Archive created: $($zipItem.FullName) ($([Math]::Round($zipItem.Length / 1MB, 2)) MB)"
+
+      - name: Upload Windows x64 package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MovieCatalog-v6.0.1-windows-x64-package
+          path: ${{ runner.temp }}\MovieCatalog-v6.0.1-windows-x64-package.zip
+          if-no-files-found: error
+          retention-days: 14
