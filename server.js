@@ -1475,6 +1475,9 @@ function createServer(options) {
       httpServer.close(() => {
         resolve();
       });
+      if (typeof httpServer.closeIdleConnections === 'function') {
+        httpServer.closeIdleConnections();
+      }
       // Force-resolve if close hangs on keep-alive connections
       setTimeout(resolve, 2000).unref();
     });
@@ -1523,7 +1526,7 @@ if (require.main === module) {
   const { armStopWatch } = require('./server/stop-file');
 
   const cfg = resolveConfig();
-  logger.init({ dir: path.join(__dirname, 'logs') });
+  logger.init({ dir: cfg.logDir });
   for (const line of formatConfigMessages(cfg.messages)) console.log(line);
 
   if (cfg.hasFatal) {
@@ -1547,15 +1550,18 @@ if (require.main === module) {
   // bilingual line on the console, exit 1 (supervisor may restart).
   logger.installFatalHandlers({ onExit: (code) => process.exit(code) });
 
-  // Stop.bat writes logs/stop.request; a stale file from a previous run
-  // is removed at arm time so the fresh server is not instantly stopped
-  // (see server/stop-file.js for why that is safe).
-  armStopWatch({
-    stopFile: path.join(__dirname, 'logs', 'stop.request'),
+  // Stop.bat / Windows Service stop writes stopFile; a stale file from a
+  // previous run is removed at arm time so the fresh server is not instantly
+  // stopped (see server/stop-file.js for why that is safe).
+  const stopWatch = armStopWatch({
+    stopFile: cfg.stopFile,
+    intervalMs: 500,
     onStopped: () => {
       console.log('\n  [SERVER] Stop request (Stop.bat) — shutting down... / درخواست توقف — سرور بسته می‌شود...');
       logger.info('stop request received (stop.request)');
-      server.stop().then(() => process.exit(0)).catch(() => process.exit(1));
+      server.stop()
+        .then(() => { logger.info('shutdown complete'); process.exit(0); })
+        .catch(() => process.exit(1));
     }
   });
 
@@ -1574,7 +1580,10 @@ if (require.main === module) {
     }
     console.log('\n  [SERVER] Shutting down...');
     logger.info(`graceful shutdown (${signal})`);
-    server.stop().then(() => process.exit(0)).catch(() => process.exit(1));
+    if (stopWatch) stopWatch.stop();
+    server.stop()
+      .then(() => { logger.info('shutdown complete'); process.exit(0); })
+      .catch(() => process.exit(1));
   }
 
   process.on('SIGINT', () => onSignal('SIGINT'));

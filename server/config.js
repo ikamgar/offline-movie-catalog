@@ -54,8 +54,13 @@ function resolveConfig(options) {
   const existsSync = opts.existsSync || fs.existsSync;
   const messages = [];
 
-  // ── config.json (optional) ────────────────────────────────────────────────
-  const configPath = path.join(rootDir, 'config.json');
+  // ── config.json (optional, overridable via CONFIG_PATH) ───────────────────
+  const configRaw = env.CONFIG_PATH && String(env.CONFIG_PATH).trim() !== ''
+    ? String(env.CONFIG_PATH).trim()
+    : path.join(rootDir, 'config.json');
+  const configPath = path.isAbsolute(configRaw)
+    ? path.normalize(configRaw)
+    : path.resolve(rootDir, configRaw);
   let fileCfg = {};
   let usedConfigFile = false;
   if (existsSync(configPath)) {
@@ -210,14 +215,36 @@ function resolveConfig(options) {
     ? path.normalize(dataRaw)
     : path.resolve(rootDir, dataRaw);
 
+  // ── logDir: LOG_DIR env > ./logs ──────────────────────────────────────────
+  const hasEnvLogDir = typeof env.LOG_DIR === 'string' && env.LOG_DIR.trim() !== '';
+  const logRaw = hasEnvLogDir ? env.LOG_DIR.trim() : path.join(rootDir, 'logs');
+  const logDir = path.isAbsolute(logRaw)
+    ? path.normalize(logRaw)
+    : path.resolve(rootDir, logRaw);
+
+  // ── stopFile: STOP_FILE env > <logDir>/stop.request ───────────────────────
+  const hasEnvStopFile = typeof env.STOP_FILE === 'string' && env.STOP_FILE.trim() !== '';
+  const stopRaw = hasEnvStopFile ? env.STOP_FILE.trim() : path.join(logDir, 'stop.request');
+  const stopFile = path.isAbsolute(stopRaw)
+    ? path.normalize(stopRaw)
+    : path.resolve(rootDir, stopRaw);
+
   return {
     port,
     libraryPath,
     dataDir,
+    logDir,
+    stopFile,
     configPath,
     usedConfigFile,
     hasFatal: messages.some((m) => m.level === 'error'),
-    sources: { port: portSource, libraryPath: librarySource, dataDir: dataSource },
+    sources: {
+      port: portSource,
+      libraryPath: librarySource,
+      dataDir: dataSource,
+      logDir: hasEnvLogDir ? 'env' : 'default',
+      stopFile: hasEnvStopFile ? 'env' : 'default'
+    },
     messages
   };
 }

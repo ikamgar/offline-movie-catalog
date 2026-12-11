@@ -5,6 +5,9 @@ param(
   [string]$NodeVersion = '22.23.5',
   [string]$NodeSha256 = '247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a',
   [string]$NodeExePath = '',
+  [string]$WinSwVersion = '2.14.2',
+  [string]$WinSwSha256 = '77bc980a0ad882ada588d7682ad4281fcdf4a540e6dd599e35d3a28d1f622448',
+  [string]$WinSwExePath = '',
   [string]$BaselineCommit = ''
 )
 
@@ -92,6 +95,15 @@ $requiredFiles = @(
   'Stop.bat',
   'scripts\supervisor.js',
   'scripts\print-urls.js',
+  'scripts\stop-service.js',
+  'scripts\windows\MovieCatalogService.xml',
+  'scripts\windows\WinSW-LICENSE.txt',
+  'scripts\windows\service-common.ps1',
+  'scripts\windows\install-service.ps1',
+  'scripts\windows\start-service.ps1',
+  'scripts\windows\stop-service.ps1',
+  'scripts\windows\status-service.ps1',
+  'scripts\windows\uninstall-service.ps1',
   'assets\fonts\Vazirmatn-Variable.woff2',
   'assets\fonts\OFL.txt',
   'js\package.json',
@@ -175,8 +187,10 @@ if (Test-Path -LiteralPath $OutputDir) {
 }
 $RuntimeDir = Join-Path $OutputDir 'runtime'
 $AppDir = Join-Path $OutputDir 'app'
+$ServiceDir = Join-Path $OutputDir 'service'
 $null = New-Item -ItemType Directory -Path $RuntimeDir -Force
 $null = New-Item -ItemType Directory -Path $AppDir -Force
+$null = New-Item -ItemType Directory -Path $ServiceDir -Force
 
 # Acquire and verify official pinned win-x64 node.exe
 $StagedNodeExe = Join-Path $RuntimeDir 'node.exe'
@@ -219,6 +233,55 @@ if ($stagedNodeInfo -ne $expectedHostInfo) {
   Fail "Staged node.exe check failed: expected '$expectedHostInfo', got '$stagedNodeInfo'"
 }
 
+# Acquire and verify official pinned WinSW x64 wrapper executable
+$StagedWinSwExe = Join-Path $ServiceDir 'MovieCatalogService.exe'
+$WinSwSourceUrl = "https://github.com/winsw/winsw/releases/download/v$WinSwVersion/WinSW-x64.exe"
+
+if (-not [string]::IsNullOrWhiteSpace($WinSwExePath)) {
+  if (-not (Test-Path -LiteralPath $WinSwExePath -PathType Leaf)) {
+    Fail "Specified -WinSwExePath does not exist: $WinSwExePath"
+  }
+  Copy-Item -LiteralPath $WinSwExePath -Destination $StagedWinSwExe -Force
+} else {
+  [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+  $downloadedWinSw = $false
+  $lastWinSwErr = $null
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    try {
+      Invoke-WebRequest -Uri $WinSwSourceUrl -OutFile $StagedWinSwExe -UseBasicParsing -TimeoutSec 120
+      $downloadedWinSw = $true
+      break
+    } catch {
+      $lastWinSwErr = $_
+      if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
+    }
+  }
+  if (-not $downloadedWinSw) {
+    Fail "Failed to download official WinSW binary from $WinSwSourceUrl : $lastWinSwErr"
+  }
+}
+
+$actualWinSwSha = (Get-FileHash -LiteralPath $StagedWinSwExe -Algorithm SHA256).Hash.ToLowerInvariant()
+if (-not [string]::IsNullOrWhiteSpace($WinSwSha256)) {
+  $expectedWinSwSha = $WinSwSha256.Trim().ToLowerInvariant()
+  if ($actualWinSwSha -ne $expectedWinSwSha) {
+    Fail "SHA-256 mismatch for service\MovieCatalogService.exe. Expected: $expectedWinSwSha, Actual: $actualWinSwSha"
+  }
+}
+
+foreach ($svcFile in @(
+  'MovieCatalogService.xml',
+  'WinSW-LICENSE.txt',
+  'service-common.ps1',
+  'install-service.ps1',
+  'start-service.ps1',
+  'stop-service.ps1',
+  'status-service.ps1',
+  'uninstall-service.ps1'
+)) {
+  Copy-Item -LiteralPath (Join-Path $RepoRoot "scripts\windows\$svcFile") -Destination (Join-Path $ServiceDir $svcFile) -Force
+}
+
 # Copy explicit allow-listed application files into app/
 $rootRuntimeFiles = @(
   'package.json',
@@ -239,7 +302,7 @@ foreach ($dirName in $requiredDirs) {
 
 $AppScriptsDir = Join-Path $AppDir 'scripts'
 $null = New-Item -ItemType Directory -Path $AppScriptsDir -Force
-foreach ($scriptRel in @('supervisor.js', 'print-urls.js')) {
+foreach ($scriptRel in @('supervisor.js', 'print-urls.js', 'stop-service.js')) {
   Copy-Item -LiteralPath (Join-Path $RepoRoot "scripts\$scriptRel") -Destination (Join-Path $AppScriptsDir $scriptRel) -Force
 }
 
@@ -318,13 +381,24 @@ $manifest = [ordered]@{
     functional = [bool]$sharpStatus.functional
     note = [string]$sharpStatus.note
   }
+  winsw = [ordered]@{
+    version = "v$WinSwVersion"
+    sourceUrl = $WinSwSourceUrl
+    license = 'MIT (service/WinSW-LICENSE.txt)'
+    exePath = 'service/MovieCatalogService.exe'
+    exeSha256 = $actualWinSwSha
+    configPath = 'service/MovieCatalogService.xml'
+    serviceName = 'MovieCatalogService'
+    serviceAccount = 'NT AUTHORITY\LocalService'
+  }
   entryPoints = [ordered]@{
     server = 'app/server.js'
     supervisor = 'app/scripts/supervisor.js'
     printUrls = 'app/scripts/print-urls.js'
+    stopService = 'app/scripts/stop-service.js'
   }
   packagedDirectories = @('server', 'backend', 'css', 'js', 'assets', 'scripts', 'node_modules')
-  writablePathsNote = 'Phase 1 preserves existing app-relative defaults (Library/, data/, logs/, config.json). Phase 2/4 will relocate writable paths to %ProgramData%\MovieCatalog.'
+  writablePathsNote = 'When run as a Windows Service (service\MovieCatalogService.xml), writable paths reside under %ProgramData%\MovieCatalog (data, Library, logs, run, config.json). Manual Start.bat execution preserves app-relative defaults unless overridden by env vars.'
   builtAtUtc = (Get-Date).ToUniversalTime().ToString('o')
 }
 $manifestJson = $manifest | ConvertTo-Json -Depth 6
@@ -332,33 +406,37 @@ Write-Utf8NoBom -Path (Join-Path $OutputDir 'manifest.json') -Content ($manifest
 
 # Write README-Windows.txt
 $readmeLines = @(
-  "MovieCatalog v$appVersion - Windows x64 Staged Package (Phase 1 Foundation)",
+  "MovieCatalog v$appVersion - Windows x64 Package (Phase 2 Windows Service)",
   "===========================================================================",
   "",
   "Layout:",
   "  runtime\node.exe      Bundled Node.js v$NodeVersion (Windows x64)",
   "  app\                  Application source, static assets, and production node_modules",
-  "  manifest.json         Package metadata, checksum, and dependency status",
+  "  service\              WinSW v$WinSwVersion service wrapper, XML config, license, and PowerShell scripts",
+  "  manifest.json         Package metadata, checksums, and dependency status",
   "",
-  "Manual execution (from the package root):",
-  "  runtime\node.exe app\server.js",
-  "  or with supervisor:",
-  "  runtime\node.exe app\scripts\supervisor.js",
+  "Windows Service management (run in an elevated Administrator PowerShell):",
+  "  powershell -ExecutionPolicy Bypass -File service\install-service.ps1",
+  "  powershell -ExecutionPolicy Bypass -File service\start-service.ps1",
+  "  powershell -ExecutionPolicy Bypass -File service\stop-service.ps1",
+  "  powershell -ExecutionPolicy Bypass -File service\uninstall-service.ps1",
   "",
-  "Optional environment overrides:",
-  "  PORT=3000",
-  "  LIBRARY_PATH=C:\Path\To\Library",
-  "  DATA_DIR=C:\Path\To\Data",
+  "Check service status (unprivileged):",
+  "  powershell -ExecutionPolicy Bypass -File service\status-service.ps1",
   "",
-  "Notes:",
-  "  - This Phase 1 package foundation does not install a Windows Service,",
-  "    System Tray companion, firewall rule, or Inno Setup installer.",
-  "  - Do not deploy directly into Program Files without configuring external",
-  "    LIBRARY_PATH and DATA_DIR; Phase 2/4 will migrate writable data and logs",
-  "    under %ProgramData%\MovieCatalog."
+  "Service runtime data & logs:",
+  "  %ProgramData%\MovieCatalog\Library\      Poster library + .trash",
+  "  %ProgramData%\MovieCatalog\data\         Catalog cache, orders, metadata, auth, backups, thumbs",
+  "  %ProgramData%\MovieCatalog\logs\         Application + WinSW logs",
+  "  %ProgramData%\MovieCatalog\config.json   Optional port/path overrides",
+  "",
+  "Manual execution (when service is NOT running):",
+  "  app\Start.bat",
+  "  or: runtime\node.exe app\scripts\supervisor.js"
 )
 Write-Utf8NoBom -Path (Join-Path $OutputDir 'README-Windows.txt') -Content (($readmeLines -join "`r`n") + "`r`n")
 
 Write-Host "Prepared Windows x64 package at: $OutputDir"
 Write-Host "Node runtime: v$NodeVersion (SHA-256: $actualNodeSha)"
+Write-Host "WinSW wrapper: v$WinSwVersion (SHA-256: $actualWinSwSha)"
 Write-Host "sharp status: installed=$($sharpStatus.installed), functional=$($sharpStatus.functional), version=$($sharpStatus.version)"

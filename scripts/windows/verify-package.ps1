@@ -3,6 +3,8 @@ param(
   [string]$PackageDir = '',
   [string]$ExpectedNodeVersion = '22.23.5',
   [string]$ExpectedNodeSha256 = '247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a',
+  [string]$ExpectedWinSwVersion = '2.14.2',
+  [string]$ExpectedWinSwSha256 = '77bc980a0ad882ada588d7682ad4281fcdf4a540e6dd599e35d3a28d1f622448',
   [switch]$RequireSharp
 )
 
@@ -24,23 +26,46 @@ $PackageDir = (Resolve-Path -LiteralPath $PackageDir).Path
 
 $RuntimeNode = Join-Path $PackageDir 'runtime\node.exe'
 $AppDir = Join-Path $PackageDir 'app'
+$ServiceDir = Join-Path $PackageDir 'service'
+$ServiceExe = Join-Path $ServiceDir 'MovieCatalogService.exe'
+$ServiceXml = Join-Path $ServiceDir 'MovieCatalogService.xml'
+$ServiceLicense = Join-Path $ServiceDir 'WinSW-LICENSE.txt'
 $ManifestPath = Join-Path $PackageDir 'manifest.json'
 $ReadmePath = Join-Path $PackageDir 'README-Windows.txt'
 
 # 1. Verify top-level files and directories
-foreach ($reqFile in @($RuntimeNode, $ManifestPath, $ReadmePath)) {
+foreach ($reqFile in @($RuntimeNode, $ManifestPath, $ReadmePath, $ServiceExe, $ServiceXml, $ServiceLicense)) {
   if (-not (Test-Path -LiteralPath $reqFile -PathType Leaf)) {
     Fail "Missing required package file: $reqFile"
   }
 }
-if (-not (Test-Path -LiteralPath $AppDir -PathType Container)) {
-  Fail "Missing required app directory: $AppDir"
+foreach ($reqDir in @($AppDir, $ServiceDir)) {
+  if (-not (Test-Path -LiteralPath $reqDir -PathType Container)) {
+    Fail "Missing required package directory: $reqDir"
+  }
+}
+
+foreach ($svcScript in @(
+  'service-common.ps1',
+  'install-service.ps1',
+  'start-service.ps1',
+  'stop-service.ps1',
+  'status-service.ps1',
+  'uninstall-service.ps1'
+)) {
+  $svcScriptPath = Join-Path $ServiceDir $svcScript
+  if (-not (Test-Path -LiteralPath $svcScriptPath -PathType Leaf)) {
+    Fail "Missing required service script: $svcScriptPath"
+  }
 }
 
 # 2. Verify manifest.json parses cleanly
 $manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($manifest.architecture -ne 'x64' -or $manifest.targetPlatform -ne 'win32') {
   Fail "Invalid manifest platform metadata: $($manifest.targetPlatform)/$($manifest.architecture)"
+}
+if ($null -eq $manifest.winsw -or $manifest.winsw.version -ne "v$ExpectedWinSwVersion") {
+  Fail "Invalid manifest WinSW metadata (expected v$ExpectedWinSwVersion)."
 }
 
 # 3. Verify bundled node.exe version, architecture, platform, and SHA-256
@@ -61,6 +86,19 @@ if ($nodeIdentity -ne $expectedIdentity) {
   Fail "Bundled node.exe identity mismatch. Expected '$expectedIdentity', got '$nodeIdentity'"
 }
 
+# 3b. Verify staged WinSW binary SHA-256 and XML config
+$actualWinSwSha = (Get-FileHash -LiteralPath $ServiceExe -Algorithm SHA256).Hash.ToLowerInvariant()
+if (-not [string]::IsNullOrWhiteSpace($ExpectedWinSwSha256)) {
+  $expWinSwSha = $ExpectedWinSwSha256.Trim().ToLowerInvariant()
+  if ($actualWinSwSha -ne $expWinSwSha) {
+    Fail "Staged service\MovieCatalogService.exe SHA-256 mismatch. Expected: $expWinSwSha, Actual: $actualWinSwSha"
+  }
+}
+[xml]$parsedServiceXml = Get-Content -LiteralPath $ServiceXml -Raw -Encoding UTF8
+if ($parsedServiceXml.service.id -ne 'MovieCatalogService' -or $parsedServiceXml.service.serviceaccount.user -ne 'LocalService') {
+  Fail "Invalid MovieCatalogService.xml identity or serviceaccount configuration."
+}
+
 # 4. Verify required entry points, scripts, static assets, and fonts
 $requiredAppFiles = @(
   'package.json',
@@ -72,6 +110,7 @@ $requiredAppFiles = @(
   'Stop.bat',
   'scripts\supervisor.js',
   'scripts\print-urls.js',
+  'scripts\stop-service.js',
   'server\config.js',
   'server\logger.js',
   'server\stop-file.js',
@@ -120,8 +159,8 @@ foreach ($rel in $forbiddenTopPaths) {
   }
 }
 
-$forbiddenPatterns = Get-ChildItem -LiteralPath $AppDir -Recurse -Force | Where-Object {
-  ($_.Name -like '.env*') -or ($_.Name -eq 'Thumbs.db') -or ($_.Name -eq '.DS_Store') -or ($_.Name -like '*.log')
+$forbiddenPatterns = @(Get-ChildItem -LiteralPath $AppDir -Recurse -Force; Get-ChildItem -LiteralPath $ServiceDir -Recurse -Force) | Where-Object {
+  ($_.Name -like '.env*') -or ($_.Name -eq 'Thumbs.db') -or ($_.Name -eq '.DS_Store') -or ($_.Name -like '*.log') -or ($_.Name -like '*.pid')
 }
 if ($forbiddenPatterns) {
   $firstBad = ($forbiddenPatterns | Select-Object -First 1).FullName
@@ -258,6 +297,8 @@ $summary = [ordered]@{
   architecture = $probe.arch
   platform = $probe.platform
   nodeExeSha256 = $actualSha
+  winSwVersion = "v$ExpectedWinSwVersion"
+  winSwSha256 = $actualWinSwSha
   expressVersion = $probe.expressVersion
   wsVersion = $probe.wsVersion
   sharpAvailable = [bool]$probe.sharpLoaded

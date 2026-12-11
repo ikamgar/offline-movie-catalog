@@ -1,0 +1,42 @@
+<service>
+  <id>MovieCatalogService</id>
+  <name>MovieCatalog Service</name>
+  <description>MovieCatalog offline LAN movie and game library server.</description>
+
+  <executable>%BASE%\..\runtime\node.exe</executable>
+  <startarguments>%BASE%\..\app\server.js</startarguments>
+  <workingdirectory>%BASE%\..\app</workingdirectory>
+
+  <serviceaccount>
+    <domain>NT AUTHORITY</domain>
+    <user>LocalService</user>
+  </serviceaccount>
+
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>false</delayedAutoStart>
+
+  <onfailure action="restart" delay="5 sec"/>
+  <onfailure action="restart" delay="15 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <onfailure action="none"/>
+  <resetfailure>1 hour</resetfailure>
+
+  <stopexecutable>%BASE%\..\runtime\node.exe</stopexecutable>
+  <stoparguments>%BASE%\..\app\scripts\stop-service.js</stoparguments>
+  <stoptimeout>15 sec</stoptimeout>
+  <waithint>15 sec</waithint>
+  <sleeptime>1 sec</sleeptime>
+  <stopparentprocessfirst>true</stopparentprocessfirst>
+
+  <logpath>%ProgramData%\MovieCatalog\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>5</keepFiles>
+  </log>
+
+  <env name="LIBRARY_PATH" value="%ProgramData%\MovieCatalog\Library"/>
+  <env name="DATA_DIR" value="%ProgramData%\MovieCatalog\data"/>
+  <env name="LOG_DIR" value="%ProgramData%\MovieCatalog\logs"/>
+  <env name="STOP_FILE" value="%ProgramData%\MovieCatalog\run\stop.request"/>
+  <env name="CONFIG_PATH" value="%ProgramData%\MovieCatalog\config.json"/>
+</service>
