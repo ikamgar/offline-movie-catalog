@@ -15,7 +15,7 @@ if ($env:OS -ne 'Windows_NT') {
 $action = 'already-absent'
 if (Test-Path -LiteralPath $RegistryPath) {
   $prop = Get-ItemProperty -Path $RegistryPath -Name $ValueName -ErrorAction SilentlyContinue
-  if ($null -ne $prop -and $null -ne $prop.$ValueName) {
+  if ($null -ne $prop -and $prop.PSObject.Properties.Match($ValueName).Count -gt 0) {
     Remove-ItemProperty -Path $RegistryPath -Name $ValueName -ErrorAction Stop
     $action = 'removed'
   }

@@ -34,7 +34,9 @@ if (-not (Test-Path -LiteralPath $RegistryPath)) {
 }
 
 $commandValue = "`"$trayExe`""
-$existing = (Get-ItemProperty -Path $RegistryPath -Name $ValueName -ErrorAction SilentlyContinue).$ValueName
+$existingProp = Get-ItemProperty -Path $RegistryPath -Name $ValueName -ErrorAction SilentlyContinue
+$hasExisting = ($null -ne $existingProp) -and ($existingProp.PSObject.Properties.Match($ValueName).Count -gt 0)
+$existing = if ($hasExisting) { [string]$existingProp.$ValueName } else { '' }
 $action = if ($existing -eq $commandValue) { 'already-installed' } else { 'installed' }
 
 Set-ItemProperty -Path $RegistryPath -Name $ValueName -Value $commandValue -Type String
