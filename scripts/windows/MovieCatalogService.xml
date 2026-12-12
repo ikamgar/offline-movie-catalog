@@ -4,7 +4,7 @@
   <description>MovieCatalog offline LAN movie and game library server.</description>
 
   <executable>%BASE%\..\runtime\node.exe</executable>
-  <startarguments>%BASE%\..\app\server.js</startarguments>
+  <startarguments>"%BASE%\..\app\server.js"</startarguments>
   <workingdirectory>%BASE%\..\app</workingdirectory>
 
   <serviceaccount>
@@ -22,7 +22,7 @@
   <resetfailure>1 hour</resetfailure>
 
   <stopexecutable>%BASE%\..\runtime\node.exe</stopexecutable>
-  <stoparguments>%BASE%\..\app\scripts\stop-service.js</stoparguments>
+  <stoparguments>"%BASE%\..\app\scripts\stop-service.js"</stoparguments>
   <stoptimeout>15 sec</stoptimeout>
   <waithint>15 sec</waithint>
   <sleeptime>1 sec</sleeptime>

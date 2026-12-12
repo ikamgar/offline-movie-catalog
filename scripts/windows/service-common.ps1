@@ -16,6 +16,23 @@ function Write-Utf8NoBom([string]$Path, [string]$Content) {
   [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
 }
 
+function Invoke-NativeCommand([string]$FilePath, [string[]]$Arguments = @()) {
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $global:LASTEXITCODE = 0
+    $rawOut = @(& $FilePath @Arguments 2>&1 | ForEach-Object { [string]$_ })
+    $exitCode = [int]$LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  return [ordered]@{
+    ExitCode = $exitCode
+    Output = $rawOut
+    Text = ($rawOut -join "`n").Trim()
+  }
+}
+
 function Test-IsAdministrator {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $principal = New-Object Security.Principal.WindowsPrincipal($identity)
@@ -88,6 +105,9 @@ function Extract-ServiceExecutablePath([string]$PathName) {
     if ($endQuote -gt 1) {
       return $trimmed.Substring(1, $endQuote - 1)
     }
+  }
+  if ($trimmed -match '(?i)^(.+?\.exe)(?:\s|$)') {
+    return $Matches[1]
   }
   $spaceIdx = $trimmed.IndexOf(' ')
   if ($spaceIdx -gt 0) {
@@ -266,21 +286,21 @@ function Test-TcpPortInUse([int]$Port) {
 
 function Grant-LocalServiceAcl([string]$Path, [string]$Rights, [switch]$Tree) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
-  $args = @($Path, '/grant', "*S-1-5-19:$Rights", '/C')
-  if ($Tree) { $args += '/T' }
-  $out = & icacls @args 2>&1
-  if ($LASTEXITCODE -ne 0) {
-    Fail "Failed to apply ACL '*S-1-5-19:$Rights' on '$Path': $($out -join ' ')"
+  $icaclsArgs = @($Path, '/grant', "*S-1-5-19:$Rights", '/C')
+  if ($Tree) { $icaclsArgs += '/T' }
+  $res = Invoke-NativeCommand -FilePath 'icacls' -Arguments $icaclsArgs
+  if ($res.ExitCode -ne 0) {
+    Fail "Failed to apply ACL '*S-1-5-19:$Rights' on '$Path': $($res.Text)"
   }
 }
 
 function Grant-BuiltinUsersAcl([string]$Path, [string]$Rights, [switch]$Tree) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
-  $args = @($Path, '/grant', "*S-1-5-32-545:$Rights", '/C')
-  if ($Tree) { $args += '/T' }
-  $out = & icacls @args 2>&1
-  if ($LASTEXITCODE -ne 0) {
-    Fail "Failed to apply ACL '*S-1-5-32-545:$Rights' on '$Path': $($out -join ' ')"
+  $icaclsArgs = @($Path, '/grant', "*S-1-5-32-545:$Rights", '/C')
+  if ($Tree) { $icaclsArgs += '/T' }
+  $res = Invoke-NativeCommand -FilePath 'icacls' -Arguments $icaclsArgs
+  if ($res.ExitCode -ne 0) {
+    Fail "Failed to apply ACL '*S-1-5-32-545:$Rights' on '$Path': $($res.Text)"
   }
 }
 
@@ -288,11 +308,11 @@ function Set-MovieCatalogServiceControlPermissions([string]$ServiceName = $Scrip
   # Narrowly grants BUILTIN\Users (BU) Query/Start/Stop/Interrogate/ReadControl ONLY on MovieCatalogService.
   # Explicitly excludes DC (change config), WD (write DAC), WO (write owner), SD (delete), and GA (generic all).
   $targetAce = '(A;;CCLCSWRPWPLOCRRC;;;BU)'
-  $sdLines = @(& sc.exe sdshow $ServiceName 2>&1)
-  if ($LASTEXITCODE -ne 0) {
-    Fail "sc.exe sdshow '$ServiceName' failed: $($sdLines -join ' ')"
+  $sdRes = Invoke-NativeCommand -FilePath 'sc.exe' -Arguments @('sdshow', $ServiceName)
+  if ($sdRes.ExitCode -ne 0) {
+    Fail "sc.exe sdshow '$ServiceName' failed: $($sdRes.Text)"
   }
-  $currentSddl = (($sdLines | ForEach-Object { [string]$_ }) -join '').Trim()
+  $currentSddl = ($sdRes.Output -join '').Trim()
   if (-not $currentSddl.StartsWith('D:', [System.StringComparison]::Ordinal)) {
     Fail "Unexpected SDDL format from sc.exe sdshow '$ServiceName': $currentSddl"
   }
@@ -306,13 +326,13 @@ function Set-MovieCatalogServiceControlPermissions([string]$ServiceName = $Scrip
   }
 
   $updatedSddl = $daclPart + $targetAce + $saclPart
-  $setOut = @(& sc.exe sdset $ServiceName $updatedSddl 2>&1)
-  if ($LASTEXITCODE -ne 0) {
-    Fail "sc.exe sdset '$ServiceName' failed: $($setOut -join ' ')"
+  $setRes = Invoke-NativeCommand -FilePath 'sc.exe' -Arguments @('sdset', $ServiceName, $updatedSddl)
+  if ($setRes.ExitCode -ne 0) {
+    Fail "sc.exe sdset '$ServiceName' failed: $($setRes.Text)"
   }
 
-  $verifyLines = @(& sc.exe sdshow $ServiceName 2>&1)
-  $verifySddl = (($verifyLines | ForEach-Object { [string]$_ }) -join '').Trim()
+  $verifyRes = Invoke-NativeCommand -FilePath 'sc.exe' -Arguments @('sdshow', $ServiceName)
+  $verifySddl = ($verifyRes.Output -join '').Trim()
   if ($verifySddl.IndexOf($targetAce, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
     Fail "SDDL verification failed for '$ServiceName'. Actual SDDL: $verifySddl"
   }

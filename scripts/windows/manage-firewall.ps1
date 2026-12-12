@@ -52,13 +52,11 @@ function Resolve-StrictConfiguredPort([string]$PkgDir, [int]$OverridePort) {
 
     Push-Location $paths.AppDir
     try {
-      $outputLines = @(& $paths.RuntimeNode 'scripts\print-urls.js' '--port-only' 2>&1)
-      $nodeExit = $LASTEXITCODE
-      $joined = (($outputLines | ForEach-Object { [string]$_ }) -join "`n").Trim()
-      if ($nodeExit -ne 0) {
-        Fail "Unable to determine configured MovieCatalog port from '$($env:CONFIG_PATH)' (exit $nodeExit): $joined"
+      $nodeRes = Invoke-NativeCommand -FilePath $paths.RuntimeNode -Arguments @('scripts\print-urls.js', '--port-only')
+      if ($nodeRes.ExitCode -ne 0) {
+        Fail "Unable to determine configured MovieCatalog port from '$($env:CONFIG_PATH)' (exit $($nodeRes.ExitCode)): $($nodeRes.Text)"
       }
-      $nonEmpty = @($outputLines | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+      $nonEmpty = @($nodeRes.Output | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
       if ($nonEmpty.Count -eq 0) {
         Fail "Unable to determine configured MovieCatalog port: print-urls.js returned empty output."
       }

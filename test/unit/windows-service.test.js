@@ -196,7 +196,7 @@ describe('Phase 2 - Windows Service config, graceful stop, and packaging contrac
     for (const requiredFragment of [
       '<id>MovieCatalogService</id>',
       '<executable>%BASE%\\..\\runtime\\node.exe</executable>',
-      '<startarguments>%BASE%\\..\\app\\server.js</startarguments>',
+      '<startarguments>"%BASE%\\..\\app\\server.js"</startarguments>',
       '<workingdirectory>%BASE%\\..\\app</workingdirectory>',
       '<domain>NT AUTHORITY</domain>',
       '<user>LocalService</user>',
@@ -205,7 +205,7 @@ describe('Phase 2 - Windows Service config, graceful stop, and packaging contrac
       '<onfailure action="none"/>',
       '<resetfailure>1 hour</resetfailure>',
       '<stopexecutable>%BASE%\\..\\runtime\\node.exe</stopexecutable>',
-      '<stoparguments>%BASE%\\..\\app\\scripts\\stop-service.js</stoparguments>',
+      '<stoparguments>"%BASE%\\..\\app\\scripts\\stop-service.js"</stoparguments>',
       '<stoptimeout>15 sec</stoptimeout>',
       '<stopparentprocessfirst>true</stopparentprocessfirst>',
       '<logpath>%ProgramData%\\MovieCatalog\\logs</logpath>',

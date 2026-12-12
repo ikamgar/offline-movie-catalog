@@ -77,7 +77,7 @@ $xmlContent = @"
   <description>MovieCatalog offline LAN movie and game library server.</description>
 
   <executable>%BASE%\..\runtime\node.exe</executable>
-  <startarguments>%BASE%\..\app\server.js</startarguments>
+  <startarguments>"%BASE%\..\app\server.js"</startarguments>
   <workingdirectory>%BASE%\..\app</workingdirectory>
 
   <serviceaccount>
@@ -95,7 +95,7 @@ $xmlContent = @"
   <resetfailure>1 hour</resetfailure>
 
   <stopexecutable>%BASE%\..\runtime\node.exe</stopexecutable>
-  <stoparguments>%BASE%\..\app\scripts\stop-service.js</stoparguments>
+  <stoparguments>"%BASE%\..\app\scripts\stop-service.js"</stoparguments>
   <stoptimeout>15 sec</stoptimeout>
   <waithint>15 sec</waithint>
   <sleeptime>1 sec</sleeptime>
@@ -123,9 +123,9 @@ Assert-NoForeignServiceCollision -ServiceInfo $existing -ExpectedServiceExe $pat
 
 $action = 'already-installed'
 if ($null -eq $existing) {
-  $installOut = @(& $paths.ServiceExe install 2>&1)
-  if ($LASTEXITCODE -ne 0) {
-    Fail "WinSW install failed (exit $LASTEXITCODE): $($installOut -join "`n")"
+  $installRes = Invoke-NativeCommand -FilePath $paths.ServiceExe -Arguments @('install')
+  if ($installRes.ExitCode -ne 0) {
+    Fail "WinSW install failed (exit $($installRes.ExitCode)): $($installRes.Text)"
   }
   $action = 'installed'
 }

@@ -62,6 +62,8 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
       'ExecAsOriginalUser',
       'tray\\install-tray-startup.ps1',
       'service\\installer-actions.ps1',
+      'post-install.log',
+      'RunPowerShellLogged',
       'skipifsilent'
     ]) {
       assert.ok(iss.includes(fragment), `MovieCatalog.iss missing required fragment: ${fragment}`);
@@ -108,7 +110,8 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
     assert.ok(fw.includes('-Action Allow'));
     assert.ok(fw.includes('-Protocol TCP'));
     assert.ok(fw.includes('-Profile Private'));
-    assert.ok(fw.includes("scripts\\print-urls.js' '--port-only'"));
+    assert.ok(fw.includes("'scripts\\print-urls.js', '--port-only'"));
+    assert.ok(fw.includes('Invoke-NativeCommand'));
     assert.ok(fw.includes('Unable to determine configured MovieCatalog port'));
     assert.equal(/-Profile\s+(Public|Domain|Any)/i.test(fw), false, 'manage-firewall.ps1 must NEVER allow Public, Domain, or Any profile');
     assert.equal(/return\s+3000\b/.test(fw), false, 'manage-firewall.ps1 must never silently fall back to port 3000 on resolution error');
@@ -132,14 +135,24 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
       'Wait-TrayPipeReady',
       'System.Diagnostics.ProcessStartInfo',
       '--verify-startup',
-      '$global:LASTEXITCODE = 0'
+      '$global:LASTEXITCODE = 0',
+      '[Console]::Error.WriteLine',
+      'Unhandled failure in installer-actions.ps1'
     ]) {
       assert.ok(actions.includes(required), `installer-actions.ps1 missing required contract: ${required}`);
     }
 
+    assert.equal(actions.includes('Write-Error $Message'), false, 'Write-ActionLog must not call Write-Error (aborts catch/rollback under ErrorActionPreference=Stop)');
     assert.equal(actions.includes('RuntimeInformation]::OSArchitecture'), false, 'installer-actions.ps1 must remain Windows PowerShell 5.1 compatible');
     assert.equal(/Remove-Item[^\r\n]*ProgramData/i.test(actions), false, 'installer-actions.ps1 must NEVER delete %ProgramData%\\MovieCatalog');
     assert.equal(/taskkill\s+\/IM\s+node\.exe/i.test(actions), false, 'installer-actions.ps1 must never blanket-kill node.exe');
+
+    const svcCommon = readRepoFile('scripts', 'windows', 'service-common.ps1');
+    const installSvc = readRepoFile('scripts', 'windows', 'install-service.ps1');
+    assert.ok(svcCommon.includes('function Invoke-NativeCommand'), 'service-common.ps1 must define PowerShell 5.1-safe Invoke-NativeCommand');
+    assert.ok(svcCommon.includes("(?i)^(.+?\\.exe)(?:\\s|$)"), 'Extract-ServiceExecutablePath must handle unquoted paths with spaces');
+    assert.ok(installSvc.includes('<startarguments>"%BASE%\\..\\app\\server.js"</startarguments>'), 'install-service.ps1 must quote server.js for Program Files spaces');
+    assert.ok(installSvc.includes('<stoparguments>"%BASE%\\..\\app\\scripts\\stop-service.js"</stoparguments>'), 'install-service.ps1 must quote stop-service.js for Program Files spaces');
   });
 
   it('staging, verification, CI workflow, test-installer.ps1, and README.md cover all Phase 4 deliverables without weakening Phase 1-3 checks', () => {
@@ -194,7 +207,8 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
       'Suite E2: Failure Visibility on Occupied Port',
       'Wait-DirectoryRemoved',
       'Assert-FileHashesUnchanged',
-      'Assert-NarrowAcls'
+      'Assert-NarrowAcls',
+      'post-install.log'
     ]) {
       assert.ok(testInstaller.includes(check), `test-installer.ps1 missing required suite/assertion: ${check}`);
     }

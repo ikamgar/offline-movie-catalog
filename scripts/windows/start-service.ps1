@@ -31,9 +31,9 @@ if ($info.State -eq 'Running') {
   if (Test-TcpPortInUse -Port $port) {
     Fail "Cannot start $($Script:MovieCatalogServiceId): TCP port $port is already bound by another process (for example Start.bat). Stop the conflicting process and retry."
   }
-  $startOut = @(& $paths.ServiceExe start 2>&1)
-  if ($LASTEXITCODE -ne 0) {
-    Fail "WinSW start failed (exit $LASTEXITCODE): $($startOut -join "`n")"
+  $startRes = Invoke-NativeCommand -FilePath $paths.ServiceExe -Arguments @('start')
+  if ($startRes.ExitCode -ne 0) {
+    Fail "WinSW start failed (exit $($startRes.ExitCode)): $($startRes.Text)"
   }
   $info = Wait-ServiceState -ExpectedState 'Running' -TimeoutSec $StartTimeoutSec
 }

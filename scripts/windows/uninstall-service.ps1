@@ -28,11 +28,11 @@ Assert-NoForeignServiceCollision -ServiceInfo $info -ExpectedServiceExe $paths.S
 
 if ($info.State -ne 'Stopped') {
   if ($info.State -ne 'StopPending') {
-    $stopOut = @(& $paths.ServiceExe stopwait 2>&1)
-    if ($LASTEXITCODE -ne 0) {
+    $stopRes = Invoke-NativeCommand -FilePath $paths.ServiceExe -Arguments @('stopwait')
+    if ($stopRes.ExitCode -ne 0) {
       $recheck = Get-MovieCatalogServiceInfo
       if ($null -ne $recheck -and $recheck.State -ne 'Stopped') {
-        Fail "WinSW stopwait before uninstall failed (exit $LASTEXITCODE): $($stopOut -join "`n")"
+        Fail "WinSW stopwait before uninstall failed (exit $($stopRes.ExitCode)): $($stopRes.Text)"
       }
     }
   }
@@ -41,9 +41,9 @@ if ($info.State -ne 'Stopped') {
 
 Wait-PackageServerExit -PackageRoot $paths.PackageRoot -TimeoutSec 10
 
-$uninstallOut = @(& $paths.ServiceExe uninstall 2>&1)
-if ($LASTEXITCODE -ne 0) {
-  Fail "WinSW uninstall failed (exit $LASTEXITCODE): $($uninstallOut -join "`n")"
+$uninstallRes = Invoke-NativeCommand -FilePath $paths.ServiceExe -Arguments @('uninstall')
+if ($uninstallRes.ExitCode -ne 0) {
+  Fail "WinSW uninstall failed (exit $($uninstallRes.ExitCode)): $($uninstallRes.Text)"
 }
 
 # Wait briefly for SCM deletion mark to settle

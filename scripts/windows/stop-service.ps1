@@ -25,12 +25,12 @@ if ($info.State -eq 'Stopped') {
   $info = Wait-ServiceState -ExpectedState 'Stopped' -TimeoutSec $StopTimeoutSec
   $action = 'already-stopping'
 } else {
-  $stopOut = @(& $paths.ServiceExe stopwait 2>&1)
-  if ($LASTEXITCODE -ne 0) {
+  $stopRes = Invoke-NativeCommand -FilePath $paths.ServiceExe -Arguments @('stopwait')
+  if ($stopRes.ExitCode -ne 0) {
     # Fallback check in case service stopped concurrently between status query and stopwait
     $recheck = Get-MovieCatalogServiceInfo
     if ($null -eq $recheck -or $recheck.State -ne 'Stopped') {
-      Fail "WinSW stopwait failed (exit $LASTEXITCODE): $($stopOut -join "`n")"
+      Fail "WinSW stopwait failed (exit $($stopRes.ExitCode)): $($stopRes.Text)"
     }
   }
   $info = Wait-ServiceState -ExpectedState 'Stopped' -TimeoutSec $StopTimeoutSec

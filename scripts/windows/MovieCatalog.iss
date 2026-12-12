@@ -84,7 +84,9 @@ var
   IsUpgradeInstall: Boolean;
   PreviousInstalledVersion: String;
   PreviousInstallLocation: String;
-  ActionLogPath: String;
+  InstallerLogsDir: String;
+  PreInstallLogPath: String;
+  PostInstallLogPath: String;
   PostInstallFailed: Boolean;
   PostInstallErrorText: String;
   PostInstallExitCode: Integer;
@@ -95,6 +97,27 @@ procedure ExitProcess(uExitCode: Cardinal);
 function GetPowerShellExe(): String;
 begin
   Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+end;
+
+function GetCmdExe(): String;
+begin
+  Result := ExpandConstant('{sys}\cmd.exe');
+end;
+
+function RunPowerShellLogged(const PsArgs, WorkDir, LogFilePath: String; const AppendLog: Boolean; var ResultCode: Integer): Boolean;
+var
+  CmdExe, PsExe, RedirOp, CmdLine: String;
+begin
+  ForceDirectories(ExtractFileDir(LogFilePath));
+  CmdExe := GetCmdExe();
+  PsExe := GetPowerShellExe();
+  if AppendLog then
+    RedirOp := '>>'
+  else
+    RedirOp := '>';
+  CmdLine := '/d /c ""' + PsExe + '" ' + PsArgs + ' ' + RedirOp + ' "' + LogFilePath + '" 2>&1"';
+  Log('Running logged PowerShell: "' + CmdExe + '" ' + CmdLine);
+  Result := Exec(CmdExe, CmdLine, WorkDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 function ReadLastLogLines(const FilePath: String; const MaxLines: Integer): String;
@@ -129,7 +152,9 @@ begin
   PostInstallFailed := False;
   PostInstallErrorText := '';
   PostInstallExitCode := 0;
-  ActionLogPath := ExpandConstant('{tmp}\MovieCatalog-InstallerActions.log');
+  InstallerLogsDir := ExpandConstant('{commonappdata}\MovieCatalog\logs');
+  PreInstallLogPath := InstallerLogsDir + '\pre-install.log';
+  PostInstallLogPath := InstallerLogsDir + '\post-install.log';
 
   if RegKeyExists(HKLM64, UninstallRegKey) then
   begin
@@ -147,7 +172,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  PsExe, Params, AppDir, Detail: String;
+  Params, AppDir, Detail: String;
   ResultCode: Integer;
 begin
   Result := '';
@@ -157,12 +182,10 @@ begin
   ExtractTemporaryFile('installer-actions.ps1');
 
   AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
-  PsExe := GetPowerShellExe();
   Params :=
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
     ExpandConstant('{tmp}\installer-actions.ps1') +
-    '" -Action pre-install -PackageDir "' + AppDir +
-    '" -LogFile "' + ActionLogPath + '"';
+    '" -Action pre-install -PackageDir "' + AppDir + '"';
   if IsUpgradeInstall then
   begin
     Params := Params + ' -IsUpgrade';
@@ -170,8 +193,7 @@ begin
       Params := Params + ' -PreviousVersion "' + PreviousInstalledVersion + '"';
   end;
 
-  Log('PrepareToInstall running: "' + PsExe + '" ' + Params);
-  if not Exec(PsExe, Params, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  if not RunPowerShellLogged(Params, ExpandConstant('{tmp}'), PreInstallLogPath, False, ResultCode) then
   begin
     Result := 'Failed to launch PowerShell pre-install helper: ' + SysErrorMessage(ResultCode);
     Log('ERROR: ' + Result);
@@ -180,8 +202,8 @@ begin
 
   if ResultCode <> 0 then
   begin
-    Detail := ReadLastLogLines(ActionLogPath, 10);
-    Result := 'Pre-install verification failed (exit code ' + IntToStr(ResultCode) + ').';
+    Detail := ReadLastLogLines(PreInstallLogPath, 40);
+    Result := 'Pre-install verification failed (exit code ' + IntToStr(ResultCode) + '). Log: ' + PreInstallLogPath;
     if Detail <> '' then
       Result := Result + #13#10#13#10 + Detail;
     Log('ERROR: ' + Result);
@@ -190,19 +212,16 @@ end;
 
 procedure RunRollbackHelper(const AppDir: String);
 var
-  PsExe, Params: String;
+  Params: String;
   RbCode: Integer;
 begin
-  PsExe := GetPowerShellExe();
   Params :=
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
     AppDir + '\service\installer-actions.ps1' +
-    '" -Action rollback -PackageDir "' + AppDir +
-    '" -LogFile "' + ActionLogPath + '"';
+    '" -Action rollback -PackageDir "' + AppDir + '"';
   if IsUpgradeInstall then
     Params := Params + ' -IsUpgrade';
-  Log('Running installer rollback helper: "' + PsExe + '" ' + Params);
-  Exec(PsExe, Params, AppDir, SW_HIDE, ewWaitUntilTerminated, RbCode);
+  RunPowerShellLogged(Params, AppDir, PostInstallLogPath, True, RbCode);
   Log('Rollback helper exited with code ' + IntToStr(RbCode));
 end;
 
@@ -220,8 +239,7 @@ begin
     PostParams :=
       '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
       AppDir + '\service\installer-actions.ps1' +
-      '" -Action post-install -PackageDir "' + AppDir +
-      '" -LogFile "' + ActionLogPath + '"';
+      '" -Action post-install -PackageDir "' + AppDir + '"';
     if IsUpgradeInstall then
     begin
       PostParams := PostParams + ' -IsUpgrade';
@@ -229,8 +247,7 @@ begin
         PostParams := PostParams + ' -PreviousVersion "' + PreviousInstalledVersion + '"';
     end;
 
-    Log('CurStepChanged(ssPostInstall) running: "' + PsExe + '" ' + PostParams);
-    if not Exec(PsExe, PostParams, AppDir, SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    if not RunPowerShellLogged(PostParams, AppDir, PostInstallLogPath, False, ResultCode) then
     begin
       PostInstallFailed := True;
       PostInstallExitCode := ResultCode;
@@ -246,10 +263,10 @@ begin
     begin
       PostInstallFailed := True;
       PostInstallExitCode := ResultCode;
-      Detail := ReadLastLogLines(ActionLogPath, 15);
+      Detail := ReadLastLogLines(PostInstallLogPath, 40);
       PostInstallErrorText :=
         'MovieCatalog post-install setup failed (exit code ' + IntToStr(ResultCode) + '). ' +
-        'Your data in %ProgramData%\MovieCatalog was not deleted.';
+        'Your data in %ProgramData%\MovieCatalog was not deleted. Log: ' + PostInstallLogPath;
       if Detail <> '' then
         PostInstallErrorText := PostInstallErrorText + #13#10#13#10 + Detail;
       Log('ERROR: ' + PostInstallErrorText);
@@ -324,22 +341,19 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  PsExe, AppDir, UninstLogPath, Params, Detail, ErrMsg: String;
+  AppDir, UninstLogPath, Params, Detail, ErrMsg: String;
   ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
     AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
-    UninstLogPath := ExpandConstant('{tmp}\MovieCatalog-UninstallActions.log');
-    PsExe := GetPowerShellExe();
+    UninstLogPath := ExpandConstant('{commonappdata}\MovieCatalog\logs\uninstall.log');
     Params :=
       '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
       AppDir + '\service\installer-actions.ps1' +
-      '" -Action uninstall -PackageDir "' + AppDir +
-      '" -LogFile "' + UninstLogPath + '"';
+      '" -Action uninstall -PackageDir "' + AppDir + '"';
 
-    Log('CurUninstallStepChanged(usUninstall) running: "' + PsExe + '" ' + Params);
-    if not Exec(PsExe, Params, AppDir, SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    if not RunPowerShellLogged(Params, AppDir, UninstLogPath, False, ResultCode) then
     begin
       ErrMsg := 'Failed to launch MovieCatalog uninstall cleanup helper: ' + SysErrorMessage(ResultCode);
       Log('ERROR: ' + ErrMsg);
@@ -350,8 +364,8 @@ begin
 
     if ResultCode <> 0 then
     begin
-      Detail := ReadLastLogLines(UninstLogPath, 15);
-      ErrMsg := 'MovieCatalog uninstall cleanup failed (exit code ' + IntToStr(ResultCode) + '). Program Files were left intact and user data in %ProgramData%\MovieCatalog was preserved.';
+      Detail := ReadLastLogLines(UninstLogPath, 40);
+      ErrMsg := 'MovieCatalog uninstall cleanup failed (exit code ' + IntToStr(ResultCode) + '). Program Files were left intact and user data in %ProgramData%\MovieCatalog was preserved. Log: ' + UninstLogPath;
       if Detail <> '' then
         ErrMsg := ErrMsg + #13#10#13#10 + Detail;
       Log('ERROR: ' + ErrMsg);

@@ -60,20 +60,32 @@ $null = New-Item -ItemType Directory -Path $Script:LogScratchDir -Force
 
 function Dump-InstallerDiagnostics([string]$Reason) {
   Write-Host "=== INSTALLER DIAGNOSTICS ($Reason) ==="
+  $svcLogsDir = Join-Path $Script:ProgramDataDir 'logs'
+  $priorityLogs = @('post-install.log', 'pre-install.log', 'uninstall.log')
+  if (Test-Path -LiteralPath $svcLogsDir -PathType Container) {
+    foreach ($pname in $priorityLogs) {
+      $pfull = Join-Path $svcLogsDir $pname
+      if (Test-Path -LiteralPath $pfull -PathType Leaf) {
+        Write-Host "--- ProgramData/logs/$pname (tail 120) ---"
+        try {
+          (Get-Content -LiteralPath $pfull -Tail 120 -ErrorAction SilentlyContinue) | ForEach-Object { Write-Host $_ }
+        } catch { }
+      }
+    }
+    foreach ($sf in @(Get-ChildItem -LiteralPath $svcLogsDir -Filter '*.log' -File -ErrorAction SilentlyContinue | Where-Object { $priorityLogs -notcontains $_.Name } | Sort-Object LastWriteTime -Descending)) {
+      Write-Host "--- ProgramData/logs/$($sf.Name) (tail 60) ---"
+      try {
+        (Get-Content -LiteralPath $sf.FullName -Tail 60 -ErrorAction SilentlyContinue) | ForEach-Object { Write-Host $_ }
+      } catch { }
+    }
+  } else {
+    Write-Host "--- ProgramData/logs directory does not exist ($svcLogsDir) ---"
+  }
   if (Test-Path -LiteralPath $Script:LogScratchDir -PathType Container) {
     foreach ($lf in @(Get-ChildItem -LiteralPath $Script:LogScratchDir -Filter '*.log' -File -ErrorAction SilentlyContinue)) {
       Write-Host "--- $($lf.Name) (tail 80) ---"
       try {
         (Get-Content -LiteralPath $lf.FullName -Tail 80 -ErrorAction SilentlyContinue) | ForEach-Object { Write-Host $_ }
-      } catch { }
-    }
-  }
-  $svcLogsDir = Join-Path $Script:ProgramDataDir 'logs'
-  if (Test-Path -LiteralPath $svcLogsDir -PathType Container) {
-    foreach ($sf in @(Get-ChildItem -LiteralPath $svcLogsDir -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3)) {
-      Write-Host "--- ProgramData/logs/$($sf.Name) (tail 40) ---"
-      try {
-        (Get-Content -LiteralPath $sf.FullName -Tail 40 -ErrorAction SilentlyContinue) | ForEach-Object { Write-Host $_ }
       } catch { }
     }
   }

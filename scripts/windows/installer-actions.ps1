@@ -32,15 +32,14 @@ function Write-ActionLog([string]$Level, [string]$Message) {
     }
   }
   if ($Level -eq 'ERROR') {
-    Write-Error $Message
+    [Console]::Error.WriteLine($line)
   } else {
-    Write-Host $line
+    [Console]::Out.WriteLine($line)
   }
 }
 
 function Fail-Action([string]$Message) {
-  Write-ActionLog 'ERROR' $Message
-  exit 1
+  throw $Message
 }
 
 function Assert-WindowsX64 {
@@ -65,9 +64,14 @@ function Invoke-ChildPs1([string]$ScriptPath, [hashtable]$Params, [string]$Label
   if (-not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) {
     Fail-Action "Required script missing for ${Label}: $ScriptPath"
   }
-  $global:LASTEXITCODE = 0
-  $out = @(& $ScriptPath @Params 2>&1)
-  $code = $LASTEXITCODE
+  try {
+    $global:LASTEXITCODE = 0
+    $out = @(& $ScriptPath @Params 2>&1)
+    $code = [int]$LASTEXITCODE
+  } catch {
+    $detail = ($_ | Out-String).Trim()
+    Fail-Action "$Label threw an exception: $detail"
+  }
   $joined = (($out | ForEach-Object { [string]$_ }) -join "`n").Trim()
   if ($code -ne 0) {
     Fail-Action "$Label failed (exit $code): $joined"
@@ -310,6 +314,7 @@ function Remove-UpgradeStateFile {
   }
 }
 
+try {
 Assert-Administrator "installer-actions.ps1 -Action $Action"
 Assert-WindowsX64
 
@@ -342,11 +347,11 @@ switch ($Action) {
         if (Test-Path -LiteralPath $existingStopScript -PathType Leaf) {
           $null = Invoke-ChildPs1 -ScriptPath $existingStopScript -Params @{ PackageDir = $targetDir } -Label 'stop-service.ps1 (pre-install)'
         } elseif (Test-Path -LiteralPath $expectedServiceExe -PathType Leaf) {
-          $stopOut = @(& $expectedServiceExe stopwait 2>&1)
-          if ($LASTEXITCODE -ne 0) {
+          $stopRes = Invoke-NativeCommand -FilePath $expectedServiceExe -Arguments @('stopwait')
+          if ($stopRes.ExitCode -ne 0) {
             $recheck = Get-MovieCatalogServiceInfo
             if ($null -ne $recheck -and $recheck.State -ne 'Stopped') {
-              Fail-Action "Failed to stop existing MovieCatalogService before upgrade (exit $LASTEXITCODE): $($stopOut -join ' ')"
+              Fail-Action "Failed to stop existing MovieCatalogService before upgrade (exit $($stopRes.ExitCode)): $($stopRes.Text)"
             }
           }
           $null = Wait-ServiceState -ExpectedState 'Stopped' -TimeoutSec 20
@@ -588,4 +593,9 @@ switch ($Action) {
     Write-ActionLog 'INFO' "Uninstall cleanup complete. User data under '$programDataDir' was preserved."
     exit 0
   }
+}
+} catch {
+  $unhandled = ($_ | Out-String).Trim()
+  Write-ActionLog 'ERROR' "Unhandled failure in installer-actions.ps1 -Action $Action : $unhandled"
+  exit 1
 }
