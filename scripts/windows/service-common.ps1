@@ -330,6 +330,26 @@ function Grant-BuiltinUsersAcl([string]$Path, [string]$Rights, [switch]$Tree) {
   }
 }
 
+function Set-HardenedAcl([string]$Path, [string[]]$Grants, [switch]$RemoveUsersRecursive) {
+  if (-not (Test-Path -LiteralPath $Path)) { return }
+  $icaclsArgs = @($Path, '/inheritance:r')
+  foreach ($grant in $Grants) {
+    $icaclsArgs += '/grant:r'
+    $icaclsArgs += $grant
+  }
+  $icaclsArgs += '/C'
+  $res = Invoke-NativeCommand -FilePath 'icacls' -Arguments $icaclsArgs
+  if ($res.ExitCode -ne 0) {
+    Fail "Failed to apply hardened ACL on '$Path': $($res.Text)"
+  }
+  if ($RemoveUsersRecursive) {
+    $rmRes = Invoke-NativeCommand -FilePath 'icacls' -Arguments @($Path, '/remove:g', '*S-1-5-32-545', '/T', '/C')
+    if ($rmRes.ExitCode -ne 0) {
+      Fail "Failed to remove inherited/explicit BUILTIN\Users ACEs under '$Path': $($rmRes.Text)"
+    }
+  }
+}
+
 function Set-MovieCatalogServiceControlPermissions([string]$ServiceName = $Script:MovieCatalogServiceId) {
   # Narrowly grants BUILTIN\Users (BU) Query/Start/Stop/Interrogate/ReadControl ONLY on MovieCatalogService.
   # Explicitly excludes DC (change config), WD (write DAC), WO (write owner), SD (delete), and GA (generic all).

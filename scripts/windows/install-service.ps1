@@ -47,21 +47,48 @@ foreach ($dir in @($ProgramDataRoot, $LibraryPath, $DataDir, $LogDir, $runDir)) 
   }
 }
 
-# Grant LocalService (*S-1-5-19) RX on packaged binaries/root and Modify on writable directories
+# Grant LocalService (*S-1-5-19) and BUILTIN\Users (*S-1-5-32-545) RX on packaged binaries
 Grant-LocalServiceAcl -Path $paths.PackageRoot -Rights '(OI)(CI)(RX)' -Tree
-Grant-LocalServiceAcl -Path $ProgramDataRoot -Rights '(OI)(CI)(RX)'
-foreach ($writableDir in @($LibraryPath, $DataDir, $LogDir, $runDir)) {
+Grant-BuiltinUsersAcl -Path $paths.PackageRoot -Rights '(OI)(CI)(RX)' -Tree
+
+# Break inheritance from %ProgramData% (whose default ACL grants BUILTIN\Users Write/CreateFiles)
+# and enforce narrow, explicit ACLs on ProgramData root and subdirectories (re-applied on upgrade/reinstall).
+Set-HardenedAcl -Path $ProgramDataRoot -Grants @(
+  '*S-1-5-18:(OI)(CI)(F)',
+  '*S-1-5-32-544:(OI)(CI)(F)',
+  '*S-1-5-19:(OI)(CI)(RX)',
+  '*S-1-5-32-545:(RX)'
+)
+
+# Writable service data/library/run directories: SYSTEM + Administrators Full, LocalService Modify, ZERO BUILTIN\Users access
+foreach ($writableDir in @($LibraryPath, $DataDir, $runDir)) {
+  Set-HardenedAcl -Path $writableDir -Grants @(
+    '*S-1-5-18:(OI)(CI)(F)',
+    '*S-1-5-32-544:(OI)(CI)(F)',
+    '*S-1-5-19:(OI)(CI)(M)'
+  ) -RemoveUsersRecursive
   Grant-LocalServiceAcl -Path $writableDir -Rights '(OI)(CI)(M)' -Tree
 }
-if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
-  Grant-LocalServiceAcl -Path $ConfigPath -Rights '(R)'
-  Grant-BuiltinUsersAcl -Path $ConfigPath -Rights '(R)'
-}
 
-# Grant standard local users read-only log visibility so unprivileged Tray can display log excerpts and open Explorer
-Grant-BuiltinUsersAcl -Path $paths.PackageRoot -Rights '(OI)(CI)(RX)' -Tree
-Grant-BuiltinUsersAcl -Path $ProgramDataRoot -Rights '(RX)'
+# Logs directory: SYSTEM + Administrators Full, LocalService Modify, BUILTIN\Users Read & Execute ONLY (no write)
+Set-HardenedAcl -Path $LogDir -Grants @(
+  '*S-1-5-18:(OI)(CI)(F)',
+  '*S-1-5-32-544:(OI)(CI)(F)',
+  '*S-1-5-19:(OI)(CI)(M)',
+  '*S-1-5-32-545:(OI)(CI)(RX)'
+)
+Grant-LocalServiceAcl -Path $LogDir -Rights '(OI)(CI)(M)' -Tree
 Grant-BuiltinUsersAcl -Path $LogDir -Rights '(OI)(CI)(RX)' -Tree
+
+# Optional config.json: SYSTEM + Administrators Full, LocalService Read, BUILTIN\Users Read ONLY (no write)
+if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
+  Set-HardenedAcl -Path $ConfigPath -Grants @(
+    '*S-1-5-18:(F)',
+    '*S-1-5-32-544:(F)',
+    '*S-1-5-19:(R)',
+    '*S-1-5-32-545:(R)'
+  )
+}
 
 $esc = { param([string]$v) [System.Security.SecurityElement]::Escape($v) }
 $portEnvLine = if ($Port -gt 0) {

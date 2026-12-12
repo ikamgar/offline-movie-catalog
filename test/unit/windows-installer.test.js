@@ -153,8 +153,15 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
     const iss = readRepoFile('scripts', 'windows', 'MovieCatalog.iss');
     assert.ok(svcCommon.includes('function Invoke-NativeCommand'), 'service-common.ps1 must define PowerShell 5.1-safe Invoke-NativeCommand');
     assert.ok(svcCommon.includes('function Get-FileSha256Lower'), 'service-common.ps1 must define .NET SHA-256 helper');
+    assert.ok(svcCommon.includes('function Set-HardenedAcl'), 'service-common.ps1 must define Set-HardenedAcl helper');
+    assert.ok(svcCommon.includes('/inheritance:r'), 'Set-HardenedAcl must break default ProgramData inheritance');
+    assert.ok(svcCommon.includes("'/remove:g', '*S-1-5-32-545'"), 'Set-HardenedAcl must support recursive BUILTIN\\Users ACE removal');
     assert.ok(svcCommon.includes('System.Security.Cryptography.SHA256'), 'service-common.ps1 must compute SHA-256 via .NET without relying on Get-FileHash autoload');
     assert.ok(svcCommon.includes("(?i)^(.+?\\.exe)(?:\\s|$)"), 'Extract-ServiceExecutablePath must handle unquoted paths with spaces');
+    assert.ok(installSvc.includes('Set-HardenedAcl -Path $ProgramDataRoot'), 'install-service.ps1 must harden ProgramData root ACL');
+    assert.ok(installSvc.includes('-RemoveUsersRecursive'), 'install-service.ps1 must remove BUILTIN\\Users ACEs from data/Library/run');
+    assert.ok(installSvc.includes("'*S-1-5-18:(OI)(CI)(F)'"), 'install-service.ps1 must preserve SYSTEM full control');
+    assert.ok(installSvc.includes("'*S-1-5-32-544:(OI)(CI)(F)'"), 'install-service.ps1 must preserve Administrators full control');
     assert.ok(installSvc.includes('<startarguments>"%BASE%\\..\\app\\server.js"</startarguments>'), 'install-service.ps1 must quote server.js for Program Files spaces');
     assert.ok(installSvc.includes('<stoparguments>"%BASE%\\..\\app\\scripts\\stop-service.js"</stoparguments>'), 'install-service.ps1 must quote stop-service.js for Program Files spaces');
     assert.ok(fw.includes('Import-Module -Name NetSecurity'), 'manage-firewall.ps1 must explicitly import NetSecurity');

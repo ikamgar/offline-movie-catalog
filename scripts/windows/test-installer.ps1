@@ -264,10 +264,18 @@ function Assert-NarrowAcls([string]$Context) {
       }
     }
   }
-  foreach ($protectedDir in @(
+  $protectedPaths = @(
+    $Script:ProgramDataDir,
     (Join-Path $Script:ProgramDataDir 'data'),
-    (Join-Path $Script:ProgramDataDir 'Library')
-  )) {
+    (Join-Path $Script:ProgramDataDir 'Library'),
+    (Join-Path $Script:ProgramDataDir 'logs'),
+    (Join-Path $Script:ProgramDataDir 'run')
+  )
+  $cfgFile = Join-Path $Script:ProgramDataDir 'config.json'
+  if (Test-Path -LiteralPath $cfgFile -PathType Leaf) {
+    $protectedPaths += $cfgFile
+  }
+  foreach ($protectedDir in $protectedPaths) {
     $acl = Get-Acl -LiteralPath $protectedDir
     foreach ($ace in $acl.Access) {
       if ($ace.IdentityReference.Value -match 'BUILTIN\\Users$' -and $ace.AccessControlType -eq 'Allow') {
