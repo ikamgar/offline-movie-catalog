@@ -39,6 +39,16 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Resolve authoritative app version from package.json
+        run: |
+          $pkg = Get-Content -LiteralPath 'package.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+          $ver = ([string]$pkg.version).Trim()
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid package.json version: '$ver'"
+          }
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Authoritative version from package.json: $ver"
+
       - name: Install repository dependencies for CI checks
         run: npm ci
 
@@ -106,7 +116,7 @@ jobs:
       - name: Compress Windows x64 package artifact
         run: |
           $stageDir = Join-Path $env:RUNNER_TEMP 'stage\MovieCatalog-Windows-x64'
-          $zipPath = Join-Path $env:RUNNER_TEMP 'MovieCatalog-v6.0.1-windows-x64-package.zip'
+          $zipPath = Join-Path $env:RUNNER_TEMP "MovieCatalog-v$($env:APP_VERSION)-windows-x64-package.zip"
           if (Test-Path -LiteralPath $zipPath) {
             Remove-Item -LiteralPath $zipPath -Force
           }
@@ -117,8 +127,8 @@ jobs:
       - name: Upload Windows x64 package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MovieCatalog-v6.0.1-windows-x64-package
-          path: ${{ runner.temp }}\MovieCatalog-v6.0.1-windows-x64-package.zip
+          name: MovieCatalog-v${{ env.APP_VERSION }}-windows-x64-package
+          path: ${{ runner.temp }}\MovieCatalog-v${{ env.APP_VERSION }}-windows-x64-package.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -151,7 +161,7 @@ jobs:
       - name: Upload Windows x64 installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MovieCatalog-v6.0.1-windows-x64-setup
+          name: MovieCatalog-v${{ env.APP_VERSION }}-windows-x64-setup
           path: |
             ${{ runner.temp }}\installer\MovieCatalog-Setup-x64.exe
             ${{ runner.temp }}\installer\MovieCatalog-Setup-x64.exe.sha256
