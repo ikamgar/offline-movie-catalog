@@ -115,7 +115,7 @@ begin
     RedirOp := '>>'
   else
     RedirOp := '>';
-  CmdLine := '/d /c ""' + PsExe + '" ' + PsArgs + ' ' + RedirOp + ' "' + LogFilePath + '" 2>&1"';
+  CmdLine := '/d /c "set PSModulePath=& "' + PsExe + '" ' + PsArgs + ' ' + RedirOp + ' "' + LogFilePath + '" 2>&1"';
   Log('Running logged PowerShell: "' + CmdExe + '" ' + CmdLine);
   Result := Exec(CmdExe, CmdLine, WorkDir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;

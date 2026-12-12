@@ -149,10 +149,33 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
 
     const svcCommon = readRepoFile('scripts', 'windows', 'service-common.ps1');
     const installSvc = readRepoFile('scripts', 'windows', 'install-service.ps1');
+    const fw = readRepoFile('scripts', 'windows', 'manage-firewall.ps1');
+    const iss = readRepoFile('scripts', 'windows', 'MovieCatalog.iss');
     assert.ok(svcCommon.includes('function Invoke-NativeCommand'), 'service-common.ps1 must define PowerShell 5.1-safe Invoke-NativeCommand');
+    assert.ok(svcCommon.includes('function Get-FileSha256Lower'), 'service-common.ps1 must define .NET SHA-256 helper');
+    assert.ok(svcCommon.includes('System.Security.Cryptography.SHA256'), 'service-common.ps1 must compute SHA-256 via .NET without relying on Get-FileHash autoload');
     assert.ok(svcCommon.includes("(?i)^(.+?\\.exe)(?:\\s|$)"), 'Extract-ServiceExecutablePath must handle unquoted paths with spaces');
     assert.ok(installSvc.includes('<startarguments>"%BASE%\\..\\app\\server.js"</startarguments>'), 'install-service.ps1 must quote server.js for Program Files spaces');
     assert.ok(installSvc.includes('<stoparguments>"%BASE%\\..\\app\\scripts\\stop-service.js"</stoparguments>'), 'install-service.ps1 must quote stop-service.js for Program Files spaces');
+    assert.ok(fw.includes('Import-Module -Name NetSecurity'), 'manage-firewall.ps1 must explicitly import NetSecurity');
+    assert.ok(actions.includes('System.Net.HttpWebRequest'), 'installer-actions.ps1 must use .NET HttpWebRequest for HTTP readiness polling');
+    assert.ok(iss.includes('set PSModulePath=&'), 'MovieCatalog.iss must clear inherited PSModulePath before invoking Windows PowerShell 5.1');
+
+    // None of the scripts executed under Windows PowerShell 5.1 from the installer may rely on Get-FileHash autoloading
+    for (const psScript of [
+      'service-common.ps1',
+      'install-service.ps1',
+      'start-service.ps1',
+      'stop-service.ps1',
+      'uninstall-service.ps1',
+      'manage-firewall.ps1',
+      'installer-actions.ps1',
+      'install-tray-startup.ps1',
+      'uninstall-tray-startup.ps1'
+    ]) {
+      const text = readRepoFile('scripts', 'windows', psScript);
+      assert.equal(/\bGet-FileHash\b/.test(text), false, `${psScript} must use .NET SHA-256 helper instead of Get-FileHash`);
+    }
   });
 
   it('staging, verification, CI workflow, test-installer.ps1, and README.md cover all Phase 4 deliverables without weakening Phase 1-3 checks', () => {

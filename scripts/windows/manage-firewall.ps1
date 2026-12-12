@@ -17,6 +17,8 @@ if ($env:OS -ne 'Windows_NT') {
   Fail 'manage-firewall.ps1 requires Windows.'
 }
 
+Import-Module -Name NetSecurity -ErrorAction Stop
+
 if ([string]::IsNullOrWhiteSpace($RuleName)) {
   Fail 'Firewall RuleName cannot be empty.'
 }

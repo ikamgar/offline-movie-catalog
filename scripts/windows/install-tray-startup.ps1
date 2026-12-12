@@ -13,6 +13,16 @@ if ($env:OS -ne 'Windows_NT') {
   exit 1
 }
 
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+  $winPsModules = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
+  $pfPsModules = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'
+  $cleanModulePaths = @($winPsModules, $pfPsModules) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+  if ($cleanModulePaths.Count -gt 0) {
+    $env:PSModulePath = ($cleanModulePaths -join ';')
+  }
+  Import-Module -Name Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue
+}
+
 if ([string]::IsNullOrWhiteSpace($PackageDir)) {
   $trayExe = Join-Path $PSScriptRoot 'MovieCatalog.Tray.exe'
   if (-not (Test-Path -LiteralPath $trayExe -PathType Leaf)) {

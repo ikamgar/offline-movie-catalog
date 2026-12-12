@@ -270,9 +270,24 @@ function Wait-HttpConfigReady([int]$Port, [int]$TimeoutSec = 25) {
   $lastErr = ''
   while ((Get-Date) -lt $deadline) {
     try {
-      $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
-      if ($resp.StatusCode -eq 200 -and -not [string]::IsNullOrWhiteSpace([string]$resp.Content)) {
-        $json = $resp.Content | ConvertFrom-Json -ErrorAction Stop
+      $req = [System.Net.HttpWebRequest]::Create($url)
+      $req.Method = 'GET'
+      $req.Timeout = 3000
+      $req.ReadWriteTimeout = 3000
+      $resp = $req.GetResponse()
+      try {
+        $statusCode = [int]$resp.StatusCode
+        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        try {
+          $content = $sr.ReadToEnd()
+        } finally {
+          $sr.Dispose()
+        }
+      } finally {
+        $resp.Close()
+      }
+      if ($statusCode -eq 200 -and -not [string]::IsNullOrWhiteSpace($content)) {
+        $json = $content | ConvertFrom-Json -ErrorAction Stop
         if ($null -ne $json -and -not [string]::IsNullOrWhiteSpace([string]$json.version)) {
           return $json
         }

@@ -1,6 +1,17 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if ($PSVersionTable.PSVersion.Major -lt 6 -and $env:OS -eq 'Windows_NT') {
+  $winPsModules = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
+  $pfPsModules = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'
+  $cleanModulePaths = @($winPsModules, $pfPsModules) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
+  if ($cleanModulePaths.Count -gt 0) {
+    $env:PSModulePath = ($cleanModulePaths -join ';')
+  }
+  Import-Module -Name Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue
+  Import-Module -Name CimCmdlets -ErrorAction SilentlyContinue
+}
+
 $Script:MovieCatalogServiceId = 'MovieCatalogService'
 $Script:PinnedWinSwVersion = '2.14.2'
 $Script:PinnedWinSwSha256 = '77bc980a0ad882ada588d7682ad4281fcdf4a540e6dd599e35d3a28d1f622448'
@@ -85,11 +96,26 @@ function Resolve-PackagePaths([string]$PackageDir) {
   }
 }
 
+function Get-FileSha256Lower([string]$FilePath) {
+  if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+    Fail "File not found for SHA-256 computation: $FilePath"
+  }
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $fs = [System.IO.File]::OpenRead($FilePath)
+  try {
+    $hashBytes = $sha.ComputeHash($fs)
+    return ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
+  } finally {
+    $fs.Dispose()
+    $sha.Dispose()
+  }
+}
+
 function Assert-ValidWinSwBinary([string]$ServiceExe, [string]$ExpectedSha256 = $Script:PinnedWinSwSha256) {
   if (-not (Test-Path -LiteralPath $ServiceExe -PathType Leaf)) {
     Fail "Missing WinSW executable: $ServiceExe"
   }
-  $actualSha = (Get-FileHash -LiteralPath $ServiceExe -Algorithm SHA256).Hash.ToLowerInvariant()
+  $actualSha = Get-FileSha256Lower -FilePath $ServiceExe
   $expected = $ExpectedSha256.Trim().ToLowerInvariant()
   if ($actualSha -ne $expected) {
     Fail "WinSW SHA-256 mismatch for $ServiceExe. Expected: $expected, Actual: $actualSha"
