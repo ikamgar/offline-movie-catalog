@@ -260,6 +260,11 @@ try {
   }
 
   # 4. Create temporary standard (non-admin) Windows local user and test unprivileged access end-to-end
+  $unprivTempDir = Join-Path $unprivWork 'unpriv-temp'
+  $unprivExtractDir = Join-Path $unprivWork 'dotnet-bundle-extract'
+  $null = New-Item -ItemType Directory -Path $unprivTempDir -Force
+  $null = New-Item -ItemType Directory -Path $unprivExtractDir -Force
+
   $icaclsOut = @(& icacls $unprivWork /grant '*S-1-5-32-545:(OI)(CI)(M)' /T /C 2>&1)
   if ($LASTEXITCODE -ne 0) {
     Fail "Step 4 (temp user setup): failed to grant BUILTIN\Users modify on '$unprivWork' (exit $LASTEXITCODE): $($icaclsOut -join ' ')"
@@ -286,12 +291,20 @@ param(
   [string]$UninstallStartupScript,
   [string]$ResultPath,
   [string]$ErrorPath,
-  [string]$ProgramDataLogDir
+  [string]$ProgramDataLogDir,
+  [string]$TempDir,
+  [string]$BundleExtractDir
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Invoke-UnprivTrayVerify([string]$ExePath, [string]$StepName) {
+function Invoke-UnprivTrayVerify([string]$ExePath, [string]$StepName, [string]$ChildTempDir, [string]$ChildExtractDir) {
+  foreach ($dir in @($ChildTempDir, $ChildExtractDir)) {
+    if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir -PathType Container)) {
+      $null = New-Item -ItemType Directory -Path $dir -Force
+    }
+  }
+
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $ExePath
   $psi.Arguments = '--verify-startup'
@@ -300,6 +313,9 @@ function Invoke-UnprivTrayVerify([string]$ExePath, [string]$StepName) {
   $psi.CreateNoWindow = $true
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
+  $psi.EnvironmentVariables['TEMP'] = $ChildTempDir
+  $psi.EnvironmentVariables['TMP'] = $ChildTempDir
+  $psi.EnvironmentVariables['DOTNET_BUNDLE_EXTRACT_BASE_DIR'] = $ChildExtractDir
 
   $proc = New-Object System.Diagnostics.Process
   $proc.StartInfo = $psi
@@ -383,7 +399,7 @@ try {
   }
 
   # A. Run Tray headless startup verification as standard user
-  $probeRes = Invoke-UnprivTrayVerify -ExePath $TrayExePath -StepName 'Step 4A (unprivileged Tray --verify-startup)'
+  $probeRes = Invoke-UnprivTrayVerify -ExePath $TrayExePath -StepName 'Step 4A (unprivileged Tray --verify-startup)' -ChildTempDir $TempDir -ChildExtractDir $BundleExtractDir
   $probe = $probeRes.Data
   if (-not $probe.verifyStartupOk -or -not $probe.pipeAvailable -or -not $probe.appReady) {
     throw "Step 4A: expected verifyStartupOk=true, pipeAvailable=true, appReady=true; actual: $($probeRes.Raw)"
@@ -507,7 +523,9 @@ try {
     '-UninstallStartupScript', $uninstallTrayStartup,
     '-ResultPath', $unprivResultFile,
     '-ErrorPath', $unprivErrorFile,
-    '-ProgramDataLogDir', (Join-Path $programDataRoot 'logs')
+    '-ProgramDataLogDir', (Join-Path $programDataRoot 'logs'),
+    '-TempDir', $unprivTempDir,
+    '-BundleExtractDir', $unprivExtractDir
   )
   $proc = Start-Process -FilePath $pwshExe -ArgumentList $argList -Credential $cred -WorkingDirectory $unprivWork -Wait -PassThru -WindowStyle Hidden
   if ($proc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $unprivResultFile -PathType Leaf)) {

@@ -262,6 +262,11 @@ describe('Phase 3 - Windows Tray Bridge & Security Contracts', () => {
     const trayIntegration = fs.readFileSync(path.join(REPO, 'scripts', 'windows', 'test-tray-integration.ps1'), 'utf8');
     assert.ok(trayIntegration.includes('Get-ServiceDiagnosticsTail'));
     assert.ok(trayIntegration.includes('AddSeconds(30)'));
+    assert.ok(trayIntegration.includes('unpriv-temp'));
+    assert.ok(trayIntegration.includes('dotnet-bundle-extract'));
+    assert.ok(trayIntegration.includes("EnvironmentVariables['TEMP']"));
+    assert.ok(trayIntegration.includes("EnvironmentVariables['TMP']"));
+    assert.ok(trayIntegration.includes("EnvironmentVariables['DOTNET_BUNDLE_EXTRACT_BASE_DIR']"));
 
     const workflow = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'windows-package.yml'), 'utf8');
     assert.ok(workflow.includes('actions/setup-dotnet@v4'));
