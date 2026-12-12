@@ -61,7 +61,9 @@ foreach ($svcScript in @(
   'start-service.ps1',
   'stop-service.ps1',
   'status-service.ps1',
-  'uninstall-service.ps1'
+  'uninstall-service.ps1',
+  'manage-firewall.ps1',
+  'installer-actions.ps1'
 )) {
   $svcScriptPath = Join-Path $ServiceDir $svcScript
   if (-not (Test-Path -LiteralPath $svcScriptPath -PathType Leaf)) {

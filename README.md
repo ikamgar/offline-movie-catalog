@@ -50,7 +50,27 @@ runs with originals (this is the expected fallback, not an error).
 
 ## Quick start
 
-### Windows
+### Windows — Installer (Recommended)
+
+Run `MovieCatalog-Setup-x64.exe` on 64-bit Windows 10/11 (or Windows Server). The installer works completely offline (no downloads during setup) and includes the bundled Node.js runtime, application files, Windows Service wrapper, and native System Tray companion.
+
+- **Install location**: `C:\Program Files\MovieCatalog` by default (binaries are read-only for standard users).
+- **First startup**: Setup registers `MovieCatalogService` under `NT AUTHORITY\LocalService` (Automatic startup), configures the Private-only Windows Firewall rule, starts the service, and waits until the HTTP server and local Named Pipe are ready.
+- **System Tray companion**: Setup registers `MovieCatalog.Tray.exe` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MovieCatalogTray` for the installing interactive user so it starts automatically after sign-in. Choosing **Exit Tray** closes only the tray icon — `MovieCatalogService` keeps running in the background.
+  - *Separate admin account UAC note*: If a standard user runs Setup and elevates with a separate administrator account via UAC, Inno Setup uses `ExecAsOriginalUser` to register tray startup for the installing desktop user. If Setup is launched directly via "Run as administrator" as a separate admin account, the tray startup entry is registered for that admin user; any other desktop user can run `"C:\Program Files\MovieCatalog\tray\install-tray-startup.ps1"` once while signed in. Likewise, on uninstall under a different admin account, a standard user can run `"C:\Program Files\MovieCatalog\tray\uninstall-tray-startup.ps1"` beforehand or delete `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MovieCatalogTray`.
+- **LAN access & Firewall**: Setup creates one inbound TCP rule named `MovieCatalog-Private-LAN` on the **Private** Windows Firewall profile only (never Public or Domain), using the resolved port from `%ProgramData%\MovieCatalog\config.json` (default `3000`).
+- **Data location**: All user data lives outside Program Files under `%ProgramData%\MovieCatalog\`:
+  - `Library\` — your poster folders (`Movies/`, `Series/`, `Animation/`, `Iranian/`, `Games/`, `.trash/`)
+  - `data\` — catalog cache, `orders.json`, `metadata.json`, `auth.json`, `backups/`, `thumbs/`
+  - `logs\` — daily app logs (`app-YYYYMMDD.log`) and service logs
+  - `config.json` — optional port/path configuration
+- **Upgrading**: Run the newer `MovieCatalog-Setup-x64.exe`. It detects the existing installation, gracefully stops `MovieCatalogService` and the installed Tray before replacing binaries, preserves all files in `%ProgramData%\MovieCatalog` unchanged, reconciles the firewall rule without duplicates, and restarts the service.
+- **Uninstalling**: Uninstall via Windows *Apps & Features* (or `unins000.exe`). Setup stops and removes `MovieCatalogService`, removes the `MovieCatalogTray` HKCU startup entry and `MovieCatalog-Private-LAN` firewall rule, and removes `C:\Program Files\MovieCatalog` — while **preserving `%ProgramData%\MovieCatalog` intact** so a later reinstall automatically reuses your library, orders, metadata, auth, backups, and config.
+- **Silent install / uninstall (automation)**:
+  `MovieCatalog-Setup-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
+  `"C:\Program Files\MovieCatalog\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
+
+### Windows — Portable / Manual (`Start.bat`)
 
 Double-click `Start.bat`. It does everything on first run:
 

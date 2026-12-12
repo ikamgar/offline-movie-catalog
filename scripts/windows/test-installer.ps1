@@ -1,0 +1,665 @@
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory = $true)]
+  [string]$InstallerExe,
+  [Parameter(Mandatory = $true)]
+  [string]$StageDir,
+  [string]$RepoRoot = '',
+  [string]$ExpectedVersion = '',
+  [string]$PreviousTestVersion = '6.0.0',
+  [string]$FirewallRuleName = 'MovieCatalog-Private-LAN',
+  [string]$ExpectedWinSwSha256 = '77bc980a0ad882ada588d7682ad4281fcdf4a540e6dd599e35d3a28d1f622448',
+  [string]$InnoVersion = '6.4.3',
+  [string]$InnoSha256 = 'f3c42116542c4cc57263c5ba6c4feabfc49fe771f2f98a79d2f7628b8762723b',
+  [string]$ToolDir = ''
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$Script:AppId = '{B7E4F3D2-8A19-4C6E-9F52-3D4A7C8E1B20}'
+$Script:UninstallRegPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$($Script:AppId)_is1"
+$Script:HkcuRunPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$Script:HkcuValueName = 'MovieCatalogTray'
+$Script:InstallDir = Join-Path $env:ProgramFiles 'MovieCatalog'
+$Script:ProgramDataDir = Join-Path $env:ProgramData 'MovieCatalog'
+$Script:LogScratchDir = Join-Path ([System.IO.Path]::GetTempPath()) ('mc-installer-ci-' + [System.Guid]::NewGuid().ToString('N'))
+
+function Fail([string]$Message) {
+  Write-Error $Message
+  exit 1
+}
+
+if ($env:OS -ne 'Windows_NT') {
+  Fail 'test-installer.ps1 must run on Windows x64.'
+}
+if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
+  $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+} else {
+  $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
+}
+if (-not (Test-Path -LiteralPath $InstallerExe -PathType Leaf)) {
+  Fail "Installer EXE not found: $InstallerExe"
+}
+$InstallerExe = (Resolve-Path -LiteralPath $InstallerExe).Path
+if (-not (Test-Path -LiteralPath $StageDir -PathType Container)) {
+  Fail "StageDir not found: $StageDir"
+}
+$StageDir = (Resolve-Path -LiteralPath $StageDir).Path
+
+if ([string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+  $pkg = Get-Content -LiteralPath (Join-Path $RepoRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  $ExpectedVersion = ([string]$pkg.version).Trim()
+}
+if ([string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+  Fail 'Could not determine ExpectedVersion.'
+}
+
+$null = New-Item -ItemType Directory -Path $Script:LogScratchDir -Force
+
+function Dump-InstallerDiagnostics([string]$Reason) {
+  Write-Host "=== INSTALLER DIAGNOSTICS ($Reason) ==="
+  if (Test-Path -LiteralPath $Script:LogScratchDir -PathType Container) {
+    foreach ($lf in @(Get-ChildItem -LiteralPath $Script:LogScratchDir -Filter '*.log' -File -ErrorAction SilentlyContinue)) {
+      Write-Host "--- $($lf.Name) (tail 80) ---"
+      try {
+        (Get-Content -LiteralPath $lf.FullName -Tail 80 -ErrorAction SilentlyContinue) | ForEach-Object { Write-Host $_ }
+      } catch { }
+    }
+  }
+  $svcLogsDir = Join-Path $Script:ProgramDataDir 'logs'
+  if (Test-Path -LiteralPath $svcLogsDir -PathType Container) {
+    foreach ($sf in @(Get-ChildItem -LiteralPath $svcLogsDir -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3)) {
+      Write-Host "--- ProgramData/logs/$($sf.Name) (tail 40) ---"
+      try {
+        (Get-Content -LiteralPath $sf.FullName -Tail 40 -ErrorAction SilentlyContinue) | ForEach-Object { Write-Host $_ }
+      } catch { }
+    }
+  }
+  Write-Host '=== END INSTALLER DIAGNOSTICS ==='
+}
+
+function Invoke-SilentExecutable([string]$ExePath, [string]$LogName, [int]$TimeoutSec = 180) {
+  $logPath = Join-Path $Script:LogScratchDir $LogName
+  $args = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$logPath")
+  $proc = Start-Process -FilePath $ExePath -ArgumentList $args -PassThru -NoNewWindow
+  if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+    try { $proc.Kill() } catch { }
+    Dump-InstallerDiagnostics "Timeout running $ExePath"
+    Fail "Timed out after ${TimeoutSec}s waiting for '$ExePath' ($($args -join ' '))."
+  }
+  return [ordered]@{
+    exitCode = [int]$proc.ExitCode
+    logPath = $logPath
+  }
+}
+
+function Wait-DirectoryRemoved([string]$DirPath, [int]$TimeoutSec = 15) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSec)
+  while ((Get-Date) -lt $deadline) {
+    if (-not (Test-Path -LiteralPath $DirPath)) {
+      return $true
+    }
+    $items = @(Get-ChildItem -LiteralPath $DirPath -Recurse -Force -ErrorAction SilentlyContinue)
+    if ($items.Count -eq 0) {
+      return $true
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  return (-not (Test-Path -LiteralPath $DirPath))
+}
+
+function Invoke-TrayVerifyStartup([string]$TrayExePath) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $TrayExePath
+  $psi.Arguments = '--verify-startup'
+  $psi.WorkingDirectory = Split-Path -Path $TrayExePath -Parent
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  try {
+    if (-not $proc.Start()) {
+      Fail "Failed to launch $TrayExePath --verify-startup"
+    }
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit(20000)) {
+      try { $proc.Kill() } catch { }
+      Fail "Timed out waiting for $TrayExePath --verify-startup"
+    }
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
+    $code = $proc.ExitCode
+  } finally {
+    $proc.Dispose()
+  }
+
+  if ($code -ne 0) {
+    Fail "Installed Tray --verify-startup exited $code. Stdout='$stdout' Stderr='$stderr'"
+  }
+  $lines = @(([string]$stdout) -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+  if ($lines.Count -eq 0) {
+    Fail "Installed Tray --verify-startup produced empty stdout. Stderr='$stderr'"
+  }
+  $lastLine = ([string]$lines[$lines.Count - 1]).Trim()
+  return ($lastLine | ConvertFrom-Json)
+}
+
+function Assert-FirewallSinglePrivateRule([int]$ExpectedPort, [string]$Context) {
+  $rules = @(Get-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue)
+  if ($rules.Count -ne 1) {
+    Fail "[$Context] Expected exactly 1 firewall rule '$FirewallRuleName', found $($rules.Count)."
+  }
+  $rule = $rules[0]
+  $pf = $rule | Get-NetFirewallPortFilter -ErrorAction Stop
+  if ([string]$rule.Direction -ne 'Inbound' -or
+      [string]$rule.Action -ne 'Allow' -or
+      [string]$rule.Enabled -ne 'True' -or
+      [string]$rule.Profile -ne 'Private' -or
+      [string]$pf.Protocol -ne 'TCP' -or
+      [string]$pf.LocalPort -ne [string]$ExpectedPort) {
+    Fail "[$Context] Firewall rule '$FirewallRuleName' mismatch: Dir=$($rule.Direction), Action=$($rule.Action), Enabled=$($rule.Enabled), Profile=$($rule.Profile), Proto=$($pf.Protocol), Port=$($pf.LocalPort) (expected Inbound/Allow/True/Private/TCP/$ExpectedPort)."
+  }
+}
+
+function Assert-NoFirewallRule([string]$Context) {
+  $rules = @(Get-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue)
+  if ($rules.Count -ne 0) {
+    Fail "[$Context] Expected 0 firewall rules named '$FirewallRuleName', found $($rules.Count)."
+  }
+}
+
+function Assert-ServiceInstalledAndRunning([string]$Context) {
+  $svcs = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='MovieCatalogService'" -ErrorAction SilentlyContinue)
+  if ($svcs.Count -ne 1) {
+    Fail "[$Context] Expected exactly 1 MovieCatalogService in SCM, found $($svcs.Count)."
+  }
+  $svc = $svcs[0]
+  if ($svc.State -ne 'Running') {
+    Fail "[$Context] Expected MovieCatalogService State='Running', actual='$($svc.State)'."
+  }
+  if ($svc.StartMode -ne 'Auto') {
+    Fail "[$Context] Expected MovieCatalogService StartMode='Auto', actual='$($svc.StartMode)'."
+  }
+  if ($svc.StartName -notmatch 'LocalService') {
+    Fail "[$Context] Expected MovieCatalogService account LocalService, actual='$($svc.StartName)'."
+  }
+  $expectedSvcExe = Join-Path $Script:InstallDir 'service\MovieCatalogService.exe'
+  if ($svc.PathName.IndexOf($expectedSvcExe, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    Fail "[$Context] MovieCatalogService PathName '$($svc.PathName)' does not point to '$expectedSvcExe'."
+  }
+  return $svc
+}
+
+function Assert-NoServiceInstalled([string]$Context) {
+  $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='MovieCatalogService'" -ErrorAction SilentlyContinue
+  if ($null -ne $svc) {
+    Fail "[$Context] Expected MovieCatalogService to be absent from SCM, found state='$($svc.State)'."
+  }
+}
+
+function Assert-HkcuTrayStartup([string]$Context) {
+  $prop = Get-ItemProperty -Path $Script:HkcuRunPath -Name $Script:HkcuValueName -ErrorAction SilentlyContinue
+  if ($null -eq $prop -or $prop.PSObject.Properties.Match($Script:HkcuValueName).Count -eq 0) {
+    Fail "[$Context] Missing HKCU Run value '$($Script:HkcuValueName)'."
+  }
+  $actual = [string]$prop.($Script:HkcuValueName)
+  $expected = "`"$(Join-Path $Script:InstallDir 'tray\MovieCatalog.Tray.exe')`""
+  if (-not $actual.Equals($expected, [System.StringComparison]::OrdinalIgnoreCase)) {
+    Fail "[$Context] HKCU Run value mismatch: expected '$expected', actual '$actual'."
+  }
+}
+
+function Assert-NoHkcuTrayStartup([string]$Context) {
+  $prop = Get-ItemProperty -Path $Script:HkcuRunPath -Name $Script:HkcuValueName -ErrorAction SilentlyContinue
+  if ($null -ne $prop -and $prop.PSObject.Properties.Match($Script:HkcuValueName).Count -gt 0) {
+    Fail "[$Context] Expected HKCU Run value '$($Script:HkcuValueName)' to be removed, still present: '$($prop.($Script:HkcuValueName))'."
+  }
+}
+
+function Assert-ArpEntry([string]$ExpectedVer, [string]$Context) {
+  if (-not (Test-Path -LiteralPath $Script:UninstallRegPath)) {
+    Fail "[$Context] Missing Add/Remove Programs registry key: $($Script:UninstallRegPath)"
+  }
+  $arp = Get-ItemProperty -LiteralPath $Script:UninstallRegPath
+  if ([string]$arp.DisplayVersion -ne $ExpectedVer) {
+    Fail "[$Context] ARP DisplayVersion mismatch: expected '$ExpectedVer', actual '$($arp.DisplayVersion)'."
+  }
+  if ([string]$arp.DisplayName -ne 'MovieCatalog') {
+    Fail "[$Context] ARP DisplayName mismatch: expected 'MovieCatalog', actual '$($arp.DisplayName)'."
+  }
+}
+
+function Assert-NoArpEntry([string]$Context) {
+  if (Test-Path -LiteralPath $Script:UninstallRegPath) {
+    Fail "[$Context] Expected ARP registry key '$($Script:UninstallRegPath)' to be removed."
+  }
+}
+
+function Assert-NarrowAcls([string]$Context) {
+  # Verify BUILTIN\Users has NO Modify/Write/FullControl on InstallDir or ProgramData\data or ProgramData\Library
+  $installAcl = Get-Acl -LiteralPath $Script:InstallDir
+  foreach ($ace in $installAcl.Access) {
+    if ($ace.IdentityReference.Value -match 'BUILTIN\\Users$' -and $ace.AccessControlType -eq 'Allow') {
+      $rightsStr = $ace.FileSystemRights.ToString()
+      if ($rightsStr -match 'Write|Modify|FullControl|Delete') {
+        Fail "[$Context] InstallDir '$($Script:InstallDir)' grants unsafe write/modify rights to BUILTIN\Users: $rightsStr"
+      }
+    }
+  }
+  foreach ($protectedDir in @(
+    (Join-Path $Script:ProgramDataDir 'data'),
+    (Join-Path $Script:ProgramDataDir 'Library')
+  )) {
+    $acl = Get-Acl -LiteralPath $protectedDir
+    foreach ($ace in $acl.Access) {
+      if ($ace.IdentityReference.Value -match 'BUILTIN\\Users$' -and $ace.AccessControlType -eq 'Allow') {
+        $rightsStr = $ace.FileSystemRights.ToString()
+        if ($rightsStr -match 'Write|Modify|FullControl|Delete') {
+          Fail "[$Context] '$protectedDir' grants unsafe write/modify rights to BUILTIN\Users: $rightsStr"
+        }
+      }
+    }
+  }
+  # Verify narrow BU service control SDDL (present, without DC/WD/WO/SD/GA)
+  $sdLines = @(& sc.exe sdshow MovieCatalogService 2>&1)
+  $sddl = (($sdLines | ForEach-Object { [string]$_ }) -join '').Trim()
+  if ($sddl.IndexOf('(A;;CCLCSWRPWPLOCRRC;;;BU)', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    Fail "[$Context] MovieCatalogService missing narrow BU SDDL ACE. Actual: $sddl"
+  }
+  if ($sddl -match '\(A;;[^)]*(DC|WD|WO|SD|GA)[^)]*;;;BU\)') {
+    Fail "[$Context] MovieCatalogService grants overly broad BU SDDL rights: $sddl"
+  }
+}
+
+function Assert-HttpAndWsHealthy([int]$Port, [string]$ExpectedVer, [string]$Context) {
+  $cfgResp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/config" -UseBasicParsing -TimeoutSec 5
+  if ($cfgResp.StatusCode -ne 200) {
+    Fail "[$Context] GET /api/config returned HTTP $($cfgResp.StatusCode)."
+  }
+  $cfg = $cfgResp.Content | ConvertFrom-Json
+  if ([string]$cfg.version -ne $ExpectedVer) {
+    Fail "[$Context] GET /api/config version mismatch: expected '$ExpectedVer', actual '$($cfg.version)'."
+  }
+
+  $moviesResp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/movies" -UseBasicParsing -TimeoutSec 5
+  if ($moviesResp.StatusCode -ne 200) {
+    Fail "[$Context] GET /api/movies returned HTTP $($moviesResp.StatusCode)."
+  }
+
+  # Verify WebSocket hello:ack using bundled node.exe
+  $nodeExe = Join-Path $Script:InstallDir 'runtime\node.exe'
+  $wsProbeScript = @"
+const WebSocket = require(require('path').join(process.cwd(), 'node_modules', 'ws'));
+const ws = new WebSocket('ws://127.0.0.1:$Port');
+const timer = setTimeout(() => { console.error('WS timeout'); process.exit(1); }, 8000);
+ws.on('open', () => ws.send(JSON.stringify({ type: 'hello', role: 'customer', protocol: 2 })));
+ws.on('message', (raw) => {
+  const msg = JSON.parse(String(raw));
+  if (msg.type === 'hello:ack') {
+    clearTimeout(timer);
+    ws.close();
+    console.log(JSON.stringify(msg));
+    process.exit(0);
+  }
+});
+ws.on('error', (err) => { console.error(err.message); process.exit(1); });
+"@
+  $tmpWs = Join-Path $Script:LogScratchDir 'ws-probe.cjs'
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($tmpWs, $wsProbeScript, $utf8NoBom)
+  Push-Location (Join-Path $Script:InstallDir 'app')
+  try {
+    $wsOut = @(& $nodeExe $tmpWs 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+      Fail "[$Context] WebSocket probe failed (exit $LASTEXITCODE): $($wsOut -join ' ')"
+    }
+  } finally {
+    Pop-Location
+    Remove-Item -LiteralPath $tmpWs -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Assert-TrayPipeProbeHealthy([string]$Context) {
+  $trayExe = Join-Path $Script:InstallDir 'tray\MovieCatalog.Tray.exe'
+  $deadline = (Get-Date).AddSeconds(30)
+  $last = $null
+  while ((Get-Date) -lt $deadline) {
+    $last = Invoke-TrayVerifyStartup -TrayExePath $trayExe
+    if ($null -ne $last -and
+        [bool]$last.verifyStartupOk -and
+        [bool]$last.singleInstanceOk -and
+        ([string]$last.scmState -eq 'Running') -and
+        [bool]$last.appReady -and
+        [bool]$last.pipeAvailable) {
+      return $last
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  Fail "[$Context] Tray --verify-startup did not report pipeAvailable=true within 30s. Last payload: $($last | ConvertTo-Json -Compress)"
+}
+
+function Get-FileHashesMap([string[]]$FilePaths) {
+  $map = [ordered]@{}
+  foreach ($fp in $FilePaths) {
+    if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) {
+      Fail "Expected sentinel file missing for SHA-256 snapshot: $fp"
+    }
+    $map[$fp] = (Get-FileHash -LiteralPath $fp -Algorithm SHA256).Hash.ToLowerInvariant()
+  }
+  return $map
+}
+
+function Assert-FileHashesUnchanged($BeforeMap, [string]$Context) {
+  foreach ($fp in $BeforeMap.Keys) {
+    if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) {
+      Fail "[$Context] Preserved user data file disappeared: $fp"
+    }
+    $afterSha = (Get-FileHash -LiteralPath $fp -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($afterSha -ne $BeforeMap[$fp]) {
+      Fail "[$Context] Preserved user data file was modified: $fp (before=$($BeforeMap[$fp]), after=$afterSha)"
+    }
+  }
+}
+
+$prevStageCopy = Join-Path $Script:LogScratchDir 'prev-stage'
+$prevInstallerDir = Join-Path $Script:LogScratchDir 'prev-installer'
+$tcpBlocker = $null
+
+try {
+  # Ensure clean starting state before Suite A
+  if (Test-Path -LiteralPath (Join-Path $Script:InstallDir 'unins000.exe') -PathType Leaf) {
+    $null = Invoke-SilentExecutable -ExePath (Join-Path $Script:InstallDir 'unins000.exe') -LogName 'preclean-uninstall.log'
+    $null = Wait-DirectoryRemoved -DirPath $Script:InstallDir -TimeoutSec 15
+  }
+  if (Test-Path -LiteralPath $Script:ProgramDataDir) {
+    Remove-Item -LiteralPath $Script:ProgramDataDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+
+  # =========================================================================
+  # A + B. Clean Silent Install + Installed Tray Probe
+  # =========================================================================
+  Write-Host '=== Suite A: Clean Silent Install ==='
+  $cleanRes = Invoke-SilentExecutable -ExePath $InstallerExe -LogName 'suite-a-clean-install.log'
+  if ($cleanRes.exitCode -ne 0) {
+    Dump-InstallerDiagnostics 'Suite A clean install failed'
+    Fail "Suite A clean silent install failed with exit code $($cleanRes.exitCode)."
+  }
+
+  foreach ($rel in @(
+    'runtime\node.exe',
+    'app\server.js',
+    'app\native\MovieCatalog.PipeHost.exe',
+    'service\MovieCatalogService.exe',
+    'service\MovieCatalogService.xml',
+    'service\manage-firewall.ps1',
+    'service\installer-actions.ps1',
+    'tray\MovieCatalog.Tray.exe',
+    'tray\install-tray-startup.ps1',
+    'tray\uninstall-tray-startup.ps1',
+    'unins000.exe'
+  )) {
+    $full = Join-Path $Script:InstallDir $rel
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+      Fail "[Suite A] Installed file missing: $full"
+    }
+  }
+
+  Assert-ArpEntry -ExpectedVer $ExpectedVersion -Context 'Suite A'
+  $null = Assert-ServiceInstalledAndRunning -Context 'Suite A'
+  Assert-NarrowAcls -Context 'Suite A'
+  Assert-FirewallSinglePrivateRule -ExpectedPort 3000 -Context 'Suite A'
+  Assert-HkcuTrayStartup -Context 'Suite A'
+  Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite A'
+
+  Write-Host '=== Suite B: Installed Tray Headless Probe (no interactive GUI) ==='
+  $trayB = Assert-TrayPipeProbeHealthy -Context 'Suite B'
+  Write-Host "Suite B passed: Tray --verify-startup reported scmState=$($trayB.scmState), appReady=$($trayB.appReady), pipeAvailable=$($trayB.pipeAvailable), port=$($trayB.port)"
+
+  # Clean uninstall before Suite C so Suite C starts from version-stamped previous build (6.0.0 -> 6.0.1)
+  $uninstBeforeC = Invoke-SilentExecutable -ExePath (Join-Path $Script:InstallDir 'unins000.exe') -LogName 'pre-suite-c-uninstall.log'
+  if ($uninstBeforeC.exitCode -ne 0) {
+    Dump-InstallerDiagnostics 'Pre-Suite C uninstall failed'
+    Fail "Pre-Suite C uninstall failed with exit code $($uninstBeforeC.exitCode)."
+  }
+  $null = Wait-DirectoryRemoved -DirPath $Script:InstallDir -TimeoutSec 15
+  if (Test-Path -LiteralPath $Script:ProgramDataDir) {
+    Remove-Item -LiteralPath $Script:ProgramDataDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+
+  # =========================================================================
+  # C1. Real Version-Stamped Previous Build Upgrade (6.0.0 -> 6.0.1)
+  # =========================================================================
+  Write-Host "=== Suite C1: Real Version-Stamped Previous Build Upgrade ($PreviousTestVersion -> $ExpectedVersion) ==="
+  Copy-Item -LiteralPath $StageDir -Destination $prevStageCopy -Recurse -Force
+  # Stamp app/package.json and manifest.json in the temporary previous-build staging copy so HTTP /api/config proves the real version transition
+  $prevPkgPath = Join-Path $prevStageCopy 'app\package.json'
+  $prevPkgObj = Get-Content -LiteralPath $prevPkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  $prevPkgObj.version = $PreviousTestVersion
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($prevPkgPath, (($prevPkgObj | ConvertTo-Json -Depth 10) + "`n"), $utf8NoBom)
+
+  $prevManifestPath = Join-Path $prevStageCopy 'manifest.json'
+  $prevManifestObj = Get-Content -LiteralPath $prevManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  $prevManifestObj.version = $PreviousTestVersion
+  [System.IO.File]::WriteAllText($prevManifestPath, (($prevManifestObj | ConvertTo-Json -Depth 10) + "`n"), $utf8NoBom)
+
+  $buildScript = Join-Path $RepoRoot 'scripts\windows\build-installer.ps1'
+  $buildPrevParams = @{
+    RepoRoot = $RepoRoot
+    StageDir = $prevStageCopy
+    OutputDir = $prevInstallerDir
+    OutputBaseFilename = "MovieCatalog-Setup-x64-$PreviousTestVersion-test"
+    VersionOverride = $PreviousTestVersion
+    InnoVersion = $InnoVersion
+    InnoSha256 = $InnoSha256
+  }
+  if (-not [string]::IsNullOrWhiteSpace($ToolDir)) {
+    $buildPrevParams['ToolDir'] = $ToolDir
+  }
+  $global:LASTEXITCODE = 0
+  $prevBuildOut = @(& $buildScript @buildPrevParams 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    Fail "Failed to build version-stamped previous test installer ($PreviousTestVersion): $($prevBuildOut -join "`n")"
+  }
+  $prevInstallerExe = Join-Path $prevInstallerDir "MovieCatalog-Setup-x64-$PreviousTestVersion-test.exe"
+  if (-not (Test-Path -LiteralPath $prevInstallerExe -PathType Leaf)) {
+    Fail "Version-stamped previous test installer missing at: $prevInstallerExe"
+  }
+
+  $prevInstallRes = Invoke-SilentExecutable -ExePath $prevInstallerExe -LogName 'suite-c1-install-prev.log'
+  if ($prevInstallRes.exitCode -ne 0) {
+    Dump-InstallerDiagnostics "Suite C1 previous build ($PreviousTestVersion) install failed"
+    Fail "Suite C1 install of version-stamped $PreviousTestVersion failed (exit $($prevInstallRes.exitCode))."
+  }
+  Assert-ArpEntry -ExpectedVer $PreviousTestVersion -Context 'Suite C1 (pre-upgrade)'
+  Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $PreviousTestVersion -Context 'Suite C1 (pre-upgrade)'
+
+  # Seed realistic ProgramData files (Library poster, orders, metadata, auth, backup, config.json) and record SHA-256s
+  $posterDir = Join-Path $Script:ProgramDataDir 'Library\Movies\Action'
+  $backupsDir = Join-Path $Script:ProgramDataDir 'data\backups'
+  $null = New-Item -ItemType Directory -Path $posterDir -Force
+  $null = New-Item -ItemType Directory -Path $backupsDir -Force
+
+  $sentinelPoster = Join-Path $posterDir '0001- Upgrade Sentinel 2024.jpg'
+  $sentinelOrders = Join-Path $Script:ProgramDataDir 'data\orders.json'
+  $sentinelMeta = Join-Path $Script:ProgramDataDir 'data\metadata.json'
+  $sentinelAuth = Join-Path $Script:ProgramDataDir 'data\auth.json'
+  $sentinelBackup = Join-Path $backupsDir 'orders.20261211.json'
+  $sentinelConfig = Join-Path $Script:ProgramDataDir 'config.json'
+
+  # Write valid JPEG header bytes + deterministic payload for poster and schema-valid durable JSON stores
+  [byte[]]$jpegBytes = @(0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xD9)
+  [System.IO.File]::WriteAllBytes($sentinelPoster, $jpegBytes)
+  [System.IO.File]::WriteAllText($sentinelOrders, '{"version":1,"nextNumber":2,"orders":[{"id":"order-1","number":1,"status":"new","customerName":"Phase4-Upgrade-Test","note":"","items":[],"createdAt":"2026-12-11T00:00:00.000Z","updatedAt":"2026-12-11T00:00:00.000Z"}]}' + "`n", $utf8NoBom)
+  [System.IO.File]::WriteAllText($sentinelMeta, '{"version":1,"items":{"0001":{"imdbRating":8.5,"plotSummary":"Preserved across upgrade","updatedAt":"2026-12-11T00:00:00.000Z"}}}' + "`n", $utf8NoBom)
+  [System.IO.File]::WriteAllText($sentinelAuth, '{"username":"shopadmin","salt":"0011223344556677","hash":"aabbccddeeff0011"}' + "`n", $utf8NoBom)
+  [System.IO.File]::WriteAllText($sentinelBackup, '{"backupSentinel":true}' + "`n", $utf8NoBom)
+  [System.IO.File]::WriteAllText($sentinelConfig, '{"port":3000}' + "`n", $utf8NoBom)
+
+  $sentinelFiles = @($sentinelPoster, $sentinelOrders, $sentinelMeta, $sentinelAuth, $sentinelBackup, $sentinelConfig)
+  $beforeUpgradeHashes = Get-FileHashesMap -FilePaths $sentinelFiles
+
+  # Upgrade to current build (6.0.1) silently over running 6.0.0
+  $upgradeRes = Invoke-SilentExecutable -ExePath $InstallerExe -LogName 'suite-c1-upgrade-to-current.log'
+  if ($upgradeRes.exitCode -ne 0) {
+    Dump-InstallerDiagnostics "Suite C1 upgrade ($PreviousTestVersion -> $ExpectedVersion) failed"
+    Fail "Suite C1 upgrade ($PreviousTestVersion -> $ExpectedVersion) failed with exit code $($upgradeRes.exitCode)."
+  }
+
+  Assert-ArpEntry -ExpectedVer $ExpectedVersion -Context 'Suite C1 (post-upgrade)'
+  $null = Assert-ServiceInstalledAndRunning -Context 'Suite C1 (post-upgrade)'
+  Assert-NarrowAcls -Context 'Suite C1 (post-upgrade)'
+  Assert-FirewallSinglePrivateRule -ExpectedPort 3000 -Context 'Suite C1 (post-upgrade)'
+  Assert-HkcuTrayStartup -Context 'Suite C1 (post-upgrade)'
+  Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite C1 (post-upgrade)'
+  $null = Assert-TrayPipeProbeHealthy -Context 'Suite C1 (post-upgrade)'
+  Assert-FileHashesUnchanged -BeforeMap $beforeUpgradeHashes -Context 'Suite C1 (post-upgrade)'
+  Write-Host "Suite C1 passed: real version-stamped upgrade $PreviousTestVersion -> $ExpectedVersion preserved all $($sentinelFiles.Count) ProgramData files byte-for-byte."
+
+  # =========================================================================
+  # C2. Same-Version Idempotent Reinstall (6.0.1 -> 6.0.1)
+  # =========================================================================
+  Write-Host "=== Suite C2: Same-Version Idempotent Reinstall ($ExpectedVersion -> $ExpectedVersion) ==="
+  $sameVerRes = Invoke-SilentExecutable -ExePath $InstallerExe -LogName 'suite-c2-same-version.log'
+  if ($sameVerRes.exitCode -ne 0) {
+    Dump-InstallerDiagnostics 'Suite C2 same-version reinstall failed'
+    Fail "Suite C2 same-version reinstall failed with exit code $($sameVerRes.exitCode)."
+  }
+  Assert-ArpEntry -ExpectedVer $ExpectedVersion -Context 'Suite C2'
+  $null = Assert-ServiceInstalledAndRunning -Context 'Suite C2'
+  Assert-FirewallSinglePrivateRule -ExpectedPort 3000 -Context 'Suite C2'
+  Assert-HkcuTrayStartup -Context 'Suite C2'
+  Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite C2'
+  Assert-FileHashesUnchanged -BeforeMap $beforeUpgradeHashes -Context 'Suite C2'
+  Write-Host 'Suite C2 passed: same-version reinstall is idempotent with zero duplicates and intact data.'
+
+  # =========================================================================
+  # E1. Edge Case: Upgrade While Service Is Stopped
+  # =========================================================================
+  Write-Host '=== Suite E1: Upgrade While Service Is Stopped ==='
+  $stopScript = Join-Path $Script:InstallDir 'service\stop-service.ps1'
+  $global:LASTEXITCODE = 0
+  $stopOut = @(& $stopScript -PackageDir $Script:InstallDir 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    Fail "[Suite E1] Failed to stop service before stopped-service upgrade test: $($stopOut -join ' ')"
+  }
+  $stoppedUpgRes = Invoke-SilentExecutable -ExePath $InstallerExe -LogName 'suite-e1-stopped-upgrade.log'
+  if ($stoppedUpgRes.exitCode -ne 0) {
+    Dump-InstallerDiagnostics 'Suite E1 stopped-service upgrade failed'
+    Fail "Suite E1 stopped-service upgrade failed with exit code $($stoppedUpgRes.exitCode)."
+  }
+  $null = Assert-ServiceInstalledAndRunning -Context 'Suite E1'
+  Assert-FirewallSinglePrivateRule -ExpectedPort 3000 -Context 'Suite E1'
+  Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite E1'
+  $null = Assert-TrayPipeProbeHealthy -Context 'Suite E1'
+  Assert-FileHashesUnchanged -BeforeMap $beforeUpgradeHashes -Context 'Suite E1'
+  Write-Host 'Suite E1 passed: upgrade from Stopped service state succeeded and restarted cleanly.'
+
+  # =========================================================================
+  # D. Silent Uninstall + ProgramData Survival + Reinstall Reuses Data
+  # =========================================================================
+  Write-Host '=== Suite D: Silent Uninstall + ProgramData Survival + Reinstall ==='
+  $uninstExe = Join-Path $Script:InstallDir 'unins000.exe'
+  $uninstRes = Invoke-SilentExecutable -ExePath $uninstExe -LogName 'suite-d-uninstall.log'
+  if ($uninstRes.exitCode -ne 0) {
+    Dump-InstallerDiagnostics 'Suite D silent uninstall failed'
+    Fail "Suite D silent uninstall failed with exit code $($uninstRes.exitCode)."
+  }
+  $null = Wait-DirectoryRemoved -DirPath $Script:InstallDir -TimeoutSec 15
+
+  Assert-NoServiceInstalled -Context 'Suite D (post-uninstall)'
+  Assert-NoHkcuTrayStartup -Context 'Suite D (post-uninstall)'
+  Assert-NoFirewallRule -Context 'Suite D (post-uninstall)'
+  Assert-NoArpEntry -Context 'Suite D (post-uninstall)'
+  if (Test-Path -LiteralPath $Script:InstallDir) {
+    $leftovers = @(Get-ChildItem -LiteralPath $Script:InstallDir -Recurse -Force -ErrorAction SilentlyContinue)
+    if ($leftovers.Count -gt 0) {
+      Fail "[Suite D] Program Files install directory was not cleanly removed: $($leftovers[0].FullName)"
+    }
+  }
+  Assert-FileHashesUnchanged -BeforeMap $beforeUpgradeHashes -Context 'Suite D (post-uninstall ProgramData survival)'
+
+  # Reinstall after uninstall and confirm preserved data is reused intact
+  $reinstallRes = Invoke-SilentExecutable -ExePath $InstallerExe -LogName 'suite-d-reinstall.log'
+  if ($reinstallRes.exitCode -ne 0) {
+    Dump-InstallerDiagnostics 'Suite D reinstall after uninstall failed'
+    Fail "Suite D reinstall after uninstall failed with exit code $($reinstallRes.exitCode)."
+  }
+  Assert-ArpEntry -ExpectedVer $ExpectedVersion -Context 'Suite D (reinstall)'
+  $null = Assert-ServiceInstalledAndRunning -Context 'Suite D (reinstall)'
+  Assert-FirewallSinglePrivateRule -ExpectedPort 3000 -Context 'Suite D (reinstall)'
+  Assert-HkcuTrayStartup -Context 'Suite D (reinstall)'
+  Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite D (reinstall)'
+  $null = Assert-TrayPipeProbeHealthy -Context 'Suite D (reinstall)'
+  Assert-FileHashesUnchanged -BeforeMap $beforeUpgradeHashes -Context 'Suite D (reinstall)'
+  Write-Host 'Suite D passed: uninstall cleaned binaries/service/tray/firewall while preserving ProgramData byte-for-byte, and reinstall reused it.'
+
+  # =========================================================================
+  # E2. Edge Case: Failure Visibility When Configured Port Is Occupied
+  # =========================================================================
+  Write-Host '=== Suite E2: Failure Visibility on Occupied Port ==='
+  $preE2Uninst = Invoke-SilentExecutable -ExePath (Join-Path $Script:InstallDir 'unins000.exe') -LogName 'suite-e2-pre-uninstall.log'
+  if ($preE2Uninst.exitCode -ne 0) {
+    Fail "Suite E2 pre-uninstall failed with exit code $($preE2Uninst.exitCode)."
+  }
+  $null = Wait-DirectoryRemoved -DirPath $Script:InstallDir -TimeoutSec 15
+
+  $tcpBlocker = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 3000)
+  $tcpBlocker.Start()
+  try {
+    $blockedRes = Invoke-SilentExecutable -ExePath $InstallerExe -LogName 'suite-e2-occupied-port.log'
+    if ($blockedRes.exitCode -eq 0) {
+      Dump-InstallerDiagnostics 'Suite E2 expected non-zero exit on occupied port 3000'
+      Fail 'Suite E2 failed: installer silently exited 0 even though TCP port 3000 was already occupied.'
+    }
+    Assert-NoServiceInstalled -Context 'Suite E2 (after occupied-port failure)'
+    Assert-NoFirewallRule -Context 'Suite E2 (after occupied-port failure)'
+    Assert-FileHashesUnchanged -BeforeMap $beforeUpgradeHashes -Context 'Suite E2 (ProgramData preserved on failure)'
+    Write-Host "Suite E2 passed: installer surfaced occupied-port failure visibly (exit $($blockedRes.exitCode)) with zero partial service/firewall leftovers and preserved ProgramData."
+  } finally {
+    if ($null -ne $tcpBlocker) {
+      try { $tcpBlocker.Stop() } catch { }
+      $tcpBlocker = $null
+    }
+  }
+
+  $summary = [ordered]@{
+    ok = $true
+    installerExe = $InstallerExe
+    version = $ExpectedVersion
+    previousTestVersion = $PreviousTestVersion
+    suites = [ordered]@{
+      cleanSilentInstall = 'PASS'
+      trayHeadlessPipeProbe = 'PASS (no interactive GUI tested)'
+      versionStampedUpgrade = "PASS ($PreviousTestVersion -> $ExpectedVersion, $($sentinelFiles.Count) ProgramData files SHA-256 unchanged)"
+      sameVersionIdempotency = "PASS ($ExpectedVersion -> $ExpectedVersion)"
+      stoppedServiceUpgrade = 'PASS'
+      uninstallAndProgramDataSurvival = 'PASS'
+      reinstallReusesData = 'PASS'
+      occupiedPortFailureVisibility = 'PASS'
+    }
+  }
+  Write-Output ($summary | ConvertTo-Json -Depth 5)
+} finally {
+  if ($null -ne $tcpBlocker) {
+    try { $tcpBlocker.Stop() } catch { }
+  }
+  # Leave runner clean after installer test suite
+  if (Test-Path -LiteralPath (Join-Path $Script:InstallDir 'unins000.exe') -PathType Leaf) {
+    try {
+      $null = Invoke-SilentExecutable -ExePath (Join-Path $Script:InstallDir 'unins000.exe') -LogName 'final-cleanup-uninstall.log'
+    } catch { }
+  }
+  if (Test-Path -LiteralPath $Script:ProgramDataDir) {
+    Remove-Item -LiteralPath $Script:ProgramDataDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  if (Test-Path -LiteralPath $Script:LogScratchDir) {
+    Remove-Item -LiteralPath $Script:LogScratchDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}

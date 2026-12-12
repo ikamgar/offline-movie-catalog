@@ -104,6 +104,8 @@ $requiredFiles = @(
   'scripts\windows\stop-service.ps1',
   'scripts\windows\status-service.ps1',
   'scripts\windows\uninstall-service.ps1',
+  'scripts\windows\manage-firewall.ps1',
+  'scripts\windows\installer-actions.ps1',
   'scripts\windows\install-tray-startup.ps1',
   'scripts\windows\uninstall-tray-startup.ps1',
   'server\pipe-bridge.js',
@@ -302,7 +304,9 @@ foreach ($svcFile in @(
   'start-service.ps1',
   'stop-service.ps1',
   'status-service.ps1',
-  'uninstall-service.ps1'
+  'uninstall-service.ps1',
+  'manage-firewall.ps1',
+  'installer-actions.ps1'
 )) {
   Copy-Item -LiteralPath (Join-Path $RepoRoot "scripts\windows\$svcFile") -Destination (Join-Path $ServiceDir $svcFile) -Force
 }
