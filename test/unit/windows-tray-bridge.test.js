@@ -267,6 +267,8 @@ describe('Phase 3 - Windows Tray Bridge & Security Contracts', () => {
     assert.ok(trayIntegration.includes("EnvironmentVariables['TEMP']"));
     assert.ok(trayIntegration.includes("EnvironmentVariables['TMP']"));
     assert.ok(trayIntegration.includes("EnvironmentVariables['DOTNET_BUNDLE_EXTRACT_BASE_DIR']"));
+    const lastExitInitMatches = trayIntegration.match(/\$global:LASTEXITCODE\s*=\s*0/g) || [];
+    assert.ok(lastExitInitMatches.length >= 3, 'test-tray-integration.ps1 must initialize $global:LASTEXITCODE = 0 before .ps1 invocations under Set-StrictMode');
 
     const workflow = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'windows-package.yml'), 'utf8');
     assert.ok(workflow.includes('actions/setup-dotnet@v4'));

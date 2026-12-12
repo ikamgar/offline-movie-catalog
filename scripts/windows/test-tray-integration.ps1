@@ -81,6 +81,7 @@ function Get-ServiceSddl([string]$ServiceName, [string]$StepName) {
 }
 
 function Invoke-ServiceJsonScript([string]$ScriptPath, [hashtable]$ScriptParams, [string]$StepName) {
+  $global:LASTEXITCODE = 0
   if ($null -ne $ScriptParams -and $ScriptParams.Count -gt 0) {
     $outLines = @(& $ScriptPath @ScriptParams 2>&1)
   } else {
@@ -461,6 +462,7 @@ try {
 
   # E. Verify HKCU startup registration script works unprivileged and cleans up cleanly
   $regTestPath = 'HKCU:\Software\MovieCatalogTestRun'
+  $global:LASTEXITCODE = 0
   $regInstLines = @(& $InstallStartupScript -RegistryPath $regTestPath 2>&1)
   if ($LASTEXITCODE -ne 0) {
     throw "Step 4E (install-tray-startup): exited $LASTEXITCODE ($($regInstLines -join ' '))"
@@ -471,6 +473,7 @@ try {
   }
   $regInst = (([string]$regInstNonEmpty[$regInstNonEmpty.Count - 1]).Trim()) | ConvertFrom-Json
 
+  $global:LASTEXITCODE = 0
   $regRemLines = @(& $UninstallStartupScript -RegistryPath $regTestPath 2>&1)
   if ($LASTEXITCODE -ne 0) {
     throw "Step 4E (uninstall-tray-startup): exited $LASTEXITCODE ($($regRemLines -join ' '))"
