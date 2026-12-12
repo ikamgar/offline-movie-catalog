@@ -79,6 +79,7 @@ namespace MovieCatalog.Tray
                     { "port", snap.Port },
                     { "localUrl", snap.LocalUrl },
                     { "logDir", snap.LogDir },
+                    { "lastError", snap.LastError ?? string.Empty },
                     { "lanUrlCount", snap.LanUrls != null ? snap.LanUrls.Count : 0 }
                 };
                 Console.WriteLine(PipeJson.Serialize(payload));

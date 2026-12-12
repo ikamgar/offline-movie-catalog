@@ -64,7 +64,11 @@ function createPipeBridge(options) {
 
   function start() {
     if (stopped || child) return false;
-    if (!pipeName || !exePath || !existsSync(exePath)) {
+    if (!pipeName) {
+      return false;
+    }
+    if (!exePath || !existsSync(exePath)) {
+      warn(`pipe-bridge skipped: PipeHost binary not found (${exePath || '<empty>'})`);
       return false;
     }
 
@@ -81,8 +85,11 @@ function createPipeBridge(options) {
 
     if (child.stderr) {
       child.stderr.on('data', (chunk) => {
-        const text = String(chunk).trim();
-        if (text) warn(`pipe-host: ${text.slice(0, 240)}`);
+        const lines = String(chunk).split(/\r?\n/);
+        for (const rawLine of lines) {
+          const text = rawLine.trim();
+          if (text) warn(`pipe-host: ${text.slice(0, 240)}`);
+        }
       });
     }
 
@@ -91,9 +98,9 @@ function createPipeBridge(options) {
       rl.on('line', handleMessage);
     }
 
-    child.on('exit', (code) => {
-      if (!stopped && code !== 0) {
-        warn(`pipe-host exited unexpectedly (code ${code})`);
+    child.on('exit', (code, signal) => {
+      if (!stopped) {
+        warn(`pipe-host exited unexpectedly (code ${code}, signal ${signal || 'none'})`);
       }
       if (rl) {
         try { rl.close(); } catch {}

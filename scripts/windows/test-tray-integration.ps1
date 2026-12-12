@@ -8,7 +8,46 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$Script:ServiceLogDir = Join-Path $env:ProgramData 'MovieCatalog\logs'
+
+function Get-ServiceDiagnosticsTail([string]$LogDir, [int]$MaxLines = 40) {
+  if ([string]::IsNullOrWhiteSpace($LogDir) -or -not (Test-Path -LiteralPath $LogDir -PathType Container)) {
+    return "<service log dir not present: $LogDir>"
+  }
+  $sections = @()
+  try {
+    $appLogs = @(Get-ChildItem -LiteralPath $LogDir -Filter 'app-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
+    foreach ($f in ($appLogs | Select-Object -First 1)) {
+      $lines = @(Get-Content -LiteralPath $f.FullName -Tail $MaxLines -ErrorAction SilentlyContinue)
+      $pipeLines = @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue | Where-Object { $_ -match 'pipe-host|pipe-bridge' } | Select-Object -Last 20)
+      $sections += "--- $($f.Name) (last $($lines.Count) lines) ---`n$($lines -join "`n")"
+      if ($pipeLines.Count -gt 0) {
+        $sections += "--- PipeBridge/PipeHost lines in $($f.Name) ---`n$($pipeLines -join "`n")"
+      }
+    }
+    $svcLogs = @(Get-ChildItem -LiteralPath $LogDir -Filter 'MovieCatalogService*' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
+    foreach ($sf in ($svcLogs | Select-Object -First 4)) {
+      $sLines = @(Get-Content -LiteralPath $sf.FullName -Tail 30 -ErrorAction SilentlyContinue)
+      if ($sLines.Count -gt 0) {
+        $sections += "--- $($sf.Name) (last $($sLines.Count) lines) ---`n$($sLines -join "`n")"
+      }
+    }
+  } catch {
+    $sections += "<failed reading logs from ${LogDir}: $_>"
+  }
+  if ($sections.Count -eq 0) {
+    return "<no log files found in $LogDir>"
+  }
+  return ($sections -join "`n")
+}
+
 function Fail([string]$Message) {
+  if (Test-Path -LiteralPath $Script:ServiceLogDir -PathType Container) {
+    $diagTail = Get-ServiceDiagnosticsTail -LogDir $Script:ServiceLogDir
+    Write-Host "=== Service & PipeHost Log Diagnostics ($($Script:ServiceLogDir)) ==="
+    Write-Host $diagTail
+    Write-Host "=== End Service Log Diagnostics ==="
+  }
   Write-Error $Message
   exit 1
 }
@@ -196,10 +235,28 @@ try {
   }
   $null = Wait-HttpReady -Url "http://127.0.0.1:$Port/api/config" -TimeoutSec 25
 
-  $runningProbeRes = Invoke-TrayVerifyStartup -ExePath $trayExe -StepName 'Step 3 (Tray probe while Running)'
-  $runningProbe = $runningProbeRes.Data
-  if (-not $runningProbe.verifyStartupOk -or $runningProbe.scmState -ne 'Running' -or -not $runningProbe.appReady -or -not $runningProbe.pipeAvailable) {
-    Fail "Step 3 (Tray probe while Running): expected verifyStartupOk=true, scmState='Running', appReady=true, pipeAvailable=true; got: $($runningProbeRes.Raw)"
+  # Bounded wait (up to 30s) for PipeHost cold start & Named Pipe listener readiness after HTTP starts
+  $pipeDeadline = (Get-Date).AddSeconds(30)
+  $runningProbeRes = $null
+  $runningProbe = $null
+  $pipeReady = $false
+  while ($true) {
+    $runningProbeRes = Invoke-TrayVerifyStartup -ExePath $trayExe -StepName 'Step 3 (Tray probe while Running)'
+    $runningProbe = $runningProbeRes.Data
+    if (-not $runningProbe.verifyStartupOk) {
+      Fail "Step 3 (Tray probe while Running): expected verifyStartupOk=true; got: $($runningProbeRes.Raw)"
+    }
+    if ($runningProbe.scmState -eq 'Running' -and $runningProbe.appReady -and $runningProbe.pipeAvailable) {
+      $pipeReady = $true
+      break
+    }
+    if ((Get-Date) -ge $pipeDeadline) {
+      break
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  if (-not $pipeReady) {
+    Fail "Step 3 (Tray probe while Running): timed out after 30s waiting for verifyStartupOk=true, scmState='Running', appReady=true, pipeAvailable=true; last probe: $($runningProbeRes.Raw)"
   }
 
   # 4. Create temporary standard (non-admin) Windows local user and test unprivileged access end-to-end

@@ -84,23 +84,53 @@ describe('Phase 3 - Windows Tray Bridge & Security Contracts', () => {
     }
   });
 
-  it('createPipeBridge is a safe no-op when PIPE_NAME or binary is absent', async () => {
+  it('createPipeBridge is a safe no-op when PIPE_NAME or binary is absent, and forwards stderr/unexpected-exit warnings', async () => {
+    const warnings = [];
     const bridgeNoPipe = createPipeBridge({
       pipeName: '',
-      exePath: '/nonexistent/PipeHost.exe'
+      exePath: '/nonexistent/PipeHost.exe',
+      warn: (m) => warnings.push(m)
     });
     assert.equal(bridgeNoPipe.start(), false);
     assert.equal(bridgeNoPipe.isRunning(), false);
+    assert.equal(warnings.length, 0);
     await bridgeNoPipe.stop();
 
     const bridgeMissingExe = createPipeBridge({
       pipeName: 'MovieCatalogServicePipe',
       exePath: '/nonexistent/PipeHost.exe',
-      existsSync: () => false
+      existsSync: () => false,
+      warn: (m) => warnings.push(m)
     });
     assert.equal(bridgeMissingExe.start(), false);
     assert.equal(bridgeMissingExe.isRunning(), false);
+    assert.ok(warnings.some((w) => w.includes('PipeHost binary not found')));
     await bridgeMissingExe.stop();
+
+    const dir = makeTmpDir('mc-pipehost-err-');
+    const crashScript = path.join(dir, 'crash-pipehost.cjs');
+    fs.writeFileSync(crashScript, `
+      process.stderr.write('line-one-err\\nline-two-err\\n');
+      process.exit(1);
+    `, 'utf8');
+    const crashWarnings = [];
+    const crashBridge = createPipeBridge({
+      pipeName: 'MovieCatalogServicePipe',
+      exePath: crashScript,
+      existsSync: () => true,
+      spawn: (exe, _args, opts) => spawn(process.execPath, [exe], opts),
+      warn: (m) => crashWarnings.push(m)
+    });
+    assert.equal(crashBridge.start(), true);
+    const deadline = Date.now() + 5000;
+    while (crashBridge.isRunning() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(crashWarnings.some((w) => w.includes('pipe-host: line-one-err')));
+    assert.ok(crashWarnings.some((w) => w.includes('pipe-host: line-two-err')));
+    assert.ok(crashWarnings.some((w) => w.includes('pipe-host exited unexpectedly')));
+    await crashBridge.stop();
   });
 
   it('createPipeBridge exchanges allow-listed JSON commands over stdio with real child process and stops cleanly on EOF', async () => {
@@ -175,9 +205,14 @@ describe('Phase 3 - Windows Tray Bridge & Security Contracts', () => {
     assert.equal(bridge.isRunning(), false);
   });
 
-  it('enforces Phase 3 Named Pipe ACL, narrow SCM SDDL, WinExe Tray build, and CI verification contracts', () => {
+  it('enforces Phase 3 Named Pipe ACL, narrow SCM SDDL, WinExe Tray build, Session-0 PipeHost stdio, and CI verification contracts', () => {
     const svcXml = fs.readFileSync(path.join(REPO, 'scripts', 'windows', 'MovieCatalogService.xml'), 'utf8');
     assert.ok(svcXml.includes('<env name="PIPE_NAME" value="MovieCatalogServicePipe"/>'));
+
+    const pipeHostProg = fs.readFileSync(path.join(REPO, 'windows', 'src', 'MovieCatalog.PipeHost', 'Program.cs'), 'utf8');
+    assert.ok(pipeHostProg.includes('Console.OpenStandardInput()'));
+    assert.ok(pipeHostProg.includes('Console.OpenStandardOutput()'));
+    assert.equal(/Console\.(InputEncoding|OutputEncoding)\s*=/.test(pipeHostProg), false, 'net48 PipeHost must not assign Console.InputEncoding or Console.OutputEncoding in Session 0');
 
     const svcCommon = fs.readFileSync(path.join(REPO, 'scripts', 'windows', 'service-common.ps1'), 'utf8');
     assert.ok(svcCommon.includes('(A;;CCLCSWRPWPLOCRRC;;;BU)'), 'service-common.ps1 must grant narrow BU service control ACE');
@@ -223,6 +258,10 @@ describe('Phase 3 - Windows Tray Bridge & Security Contracts', () => {
 
     const trayCoord = fs.readFileSync(path.join(REPO, 'windows', 'src', 'MovieCatalog.Tray.Core', 'TrayCoordinator.cs'), 'utf8');
     assert.ok(trayCoord.includes('Never hosts or launches node.exe and never stops the service when exiting the Tray'));
+
+    const trayIntegration = fs.readFileSync(path.join(REPO, 'scripts', 'windows', 'test-tray-integration.ps1'), 'utf8');
+    assert.ok(trayIntegration.includes('Get-ServiceDiagnosticsTail'));
+    assert.ok(trayIntegration.includes('AddSeconds(30)'));
 
     const workflow = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'windows-package.yml'), 'utf8');
     assert.ok(workflow.includes('actions/setup-dotnet@v4'));
