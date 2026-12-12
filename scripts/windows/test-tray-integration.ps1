@@ -41,8 +41,12 @@ function Get-ServiceSddl([string]$ServiceName, [string]$StepName) {
   return $raw
 }
 
-function Invoke-ServiceJsonScript([string]$ScriptPath, [string[]]$ScriptArgs, [string]$StepName) {
-  $outLines = @(& $ScriptPath @ScriptArgs 2>&1)
+function Invoke-ServiceJsonScript([string]$ScriptPath, [hashtable]$ScriptParams, [string]$StepName) {
+  if ($null -ne $ScriptParams -and $ScriptParams.Count -gt 0) {
+    $outLines = @(& $ScriptPath @ScriptParams 2>&1)
+  } else {
+    $outLines = @(& $ScriptPath 2>&1)
+  }
   $exitCode = $LASTEXITCODE
   if ($exitCode -ne 0) {
     Fail "${StepName}: $(Split-Path -Leaf $ScriptPath) exited with code $exitCode. Output: $($outLines -join "`n")"
@@ -157,7 +161,7 @@ try {
   $baselineEventLogSddl = Get-ServiceSddl -ServiceName 'EventLog' -StepName 'Step 0 (baseline EventLog SDDL)'
 
   # 1. Install MovieCatalogService (stopped) and verify narrow SCM SDDL
-  $installOut = Invoke-ServiceJsonScript -ScriptPath $installScript -ScriptArgs @('-ExpectedWinSwSha256', $ExpectedWinSwSha256) -StepName 'Step 1 (install-service)'
+  $installOut = Invoke-ServiceJsonScript -ScriptPath $installScript -ScriptParams @{ ExpectedWinSwSha256 = $ExpectedWinSwSha256 } -StepName 'Step 1 (install-service)'
   if (-not $installOut.ok -or $installOut.pipeName -ne 'MovieCatalogServicePipe') {
     Fail "Step 1 (install-service): expected ok=true and pipeName=MovieCatalogServicePipe, got: $($installOut | ConvertTo-Json -Compress)"
   }
@@ -186,7 +190,7 @@ try {
   }
 
   # 3. Start service and verify Tray probe reports Running + Ready + PipeAvailable
-  $startOut = Invoke-ServiceJsonScript -ScriptPath $startScript -ScriptArgs @('-ExpectedWinSwSha256', $ExpectedWinSwSha256) -StepName 'Step 3 (start-service)'
+  $startOut = Invoke-ServiceJsonScript -ScriptPath $startScript -ScriptParams @{ ExpectedWinSwSha256 = $ExpectedWinSwSha256 } -StepName 'Step 3 (start-service)'
   if (-not $startOut.ok -or $startOut.state -ne 'Running') {
     Fail "Step 3 (start-service): expected ok=true, state='Running'; got: $($startOut | ConvertTo-Json -Compress)"
   }
@@ -472,8 +476,8 @@ try {
   }
 
   # 6. Stop and uninstall service cleanly
-  $stopOut = Invoke-ServiceJsonScript -ScriptPath $stopScript -ScriptArgs @() -StepName 'Step 6 (stop-service)'
-  $uninstallOut = Invoke-ServiceJsonScript -ScriptPath $uninstallScript -ScriptArgs @() -StepName 'Step 6 (uninstall-service)'
+  $stopOut = Invoke-ServiceJsonScript -ScriptPath $stopScript -ScriptParams @{} -StepName 'Step 6 (stop-service)'
+  $uninstallOut = Invoke-ServiceJsonScript -ScriptPath $uninstallScript -ScriptParams @{} -StepName 'Step 6 (uninstall-service)'
   if (-not $stopOut.ok -or -not $uninstallOut.ok) {
     Fail "Step 6 (cleanup): expected ok=true from stop/uninstall; stop=$($stopOut | ConvertTo-Json -Compress), uninstall=$($uninstallOut | ConvertTo-Json -Compress)"
   }
