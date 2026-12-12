@@ -69,23 +69,38 @@ foreach ($svcScript in @(
   }
 }
 
+function Get-Sha256Lower([string]$FilePath, [string]$Label) {
+  $hashObj = Get-FileHash -LiteralPath $FilePath -Algorithm SHA256 -ErrorAction SilentlyContinue
+  if ($null -eq $hashObj -or [string]::IsNullOrWhiteSpace([string]$hashObj.Hash)) {
+    Fail "Failed to compute SHA-256 hash for $Label ($FilePath)."
+  }
+  return ([string]$hashObj.Hash).Trim().ToLowerInvariant()
+}
+
 # 2. Verify manifest.json parses cleanly
-$manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+try {
+  $manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+} catch {
+  Fail "Failed to parse manifest.json at $ManifestPath : $_"
+}
+if ($null -eq $manifest) {
+  Fail "manifest.json parsed as null at $ManifestPath"
+}
 if ($manifest.architecture -ne 'x64' -or $manifest.targetPlatform -ne 'win32') {
   Fail "Invalid manifest platform metadata: $($manifest.targetPlatform)/$($manifest.architecture)"
 }
 if ($null -eq $manifest.winsw -or $manifest.winsw.version -ne "v$ExpectedWinSwVersion") {
   Fail "Invalid manifest WinSW metadata (expected v$ExpectedWinSwVersion)."
 }
-if ($null -eq $manifest.pipeHost -or [string]::IsNullOrWhiteSpace($manifest.pipeHost.exeSha256)) {
-  Fail 'Invalid manifest pipeHost metadata.'
+if ($null -eq $manifest.pipeHost -or [string]::IsNullOrWhiteSpace([string]$manifest.pipeHost.exeSha256)) {
+  Fail 'Invalid manifest pipeHost metadata (missing exeSha256).'
 }
-if ($null -eq $manifest.tray -or [string]::IsNullOrWhiteSpace($manifest.tray.exeSha256)) {
-  Fail 'Invalid manifest tray metadata.'
+if ($null -eq $manifest.tray -or [string]::IsNullOrWhiteSpace([string]$manifest.tray.exeSha256)) {
+  Fail 'Invalid manifest tray metadata (missing exeSha256).'
 }
 
 # 3. Verify bundled node.exe version, architecture, platform, and SHA-256
-$actualSha = (Get-FileHash -LiteralPath $RuntimeNode -Algorithm SHA256).Hash.ToLowerInvariant()
+$actualSha = Get-Sha256Lower -FilePath $RuntimeNode -Label 'runtime\node.exe'
 if (-not [string]::IsNullOrWhiteSpace($ExpectedNodeSha256)) {
   $expSha = $ExpectedNodeSha256.Trim().ToLowerInvariant()
   if ($actualSha -ne $expSha) {
@@ -93,17 +108,18 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedNodeSha256)) {
   }
 }
 
-$nodeIdentity = (& $RuntimeNode -p "process.version + '|' + process.arch + '|' + process.platform").Trim()
-if ($LASTEXITCODE -ne 0) {
-  Fail "Failed to execute bundled node.exe at $RuntimeNode"
+$nodeIdentityLines = @(& $RuntimeNode -p "process.version + '|' + process.arch + '|' + process.platform" 2>&1 | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+if ($LASTEXITCODE -ne 0 -or $nodeIdentityLines.Count -eq 0) {
+  Fail "Failed to execute bundled node.exe at $RuntimeNode (exit $LASTEXITCODE)"
 }
+$nodeIdentity = ([string]$nodeIdentityLines[$nodeIdentityLines.Count - 1]).Trim()
 $expectedIdentity = "v$ExpectedNodeVersion|x64|win32"
 if ($nodeIdentity -ne $expectedIdentity) {
   Fail "Bundled node.exe identity mismatch. Expected '$expectedIdentity', got '$nodeIdentity'"
 }
 
 # 3b. Verify staged WinSW binary SHA-256 and XML config
-$actualWinSwSha = (Get-FileHash -LiteralPath $ServiceExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$actualWinSwSha = Get-Sha256Lower -FilePath $ServiceExe -Label 'service\MovieCatalogService.exe'
 if (-not [string]::IsNullOrWhiteSpace($ExpectedWinSwSha256)) {
   $expWinSwSha = $ExpectedWinSwSha256.Trim().ToLowerInvariant()
   if ($actualWinSwSha -ne $expWinSwSha) {
@@ -111,53 +127,70 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedWinSwSha256)) {
   }
 }
 [xml]$parsedServiceXml = Get-Content -LiteralPath $ServiceXml -Raw -Encoding UTF8
+if ($null -eq $parsedServiceXml -or $null -eq $parsedServiceXml.service -or $null -eq $parsedServiceXml.service.serviceaccount) {
+  Fail "MovieCatalogService.xml has missing <service> or <serviceaccount> element."
+}
 if ($parsedServiceXml.service.id -ne 'MovieCatalogService' -or $parsedServiceXml.service.serviceaccount.user -ne 'LocalService') {
   Fail "Invalid MovieCatalogService.xml identity or serviceaccount configuration."
 }
-$pipeEnvNode = @($parsedServiceXml.service.env | Where-Object { $_.name -eq 'PIPE_NAME' }) | Select-Object -First 1
+$pipeEnvNode = @($parsedServiceXml.service.env | Where-Object { $null -ne $_ -and $_.name -eq 'PIPE_NAME' }) | Select-Object -First 1
 if ($null -eq $pipeEnvNode -or [string]::IsNullOrWhiteSpace([string]$pipeEnvNode.value)) {
   Fail "MovieCatalogService.xml missing PIPE_NAME environment entry."
 }
 
 # 3c. Verify PipeHost & Tray SHA-256 checksums + PE x64 / WindowsGui subsystem header
-$actualPipeHostSha = (Get-FileHash -LiteralPath $PipeHostExe -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actualPipeHostSha -ne $manifest.pipeHost.exeSha256.ToLowerInvariant()) {
-  Fail "Staged app\native\MovieCatalog.PipeHost.exe SHA-256 mismatch."
+$actualPipeHostSha = Get-Sha256Lower -FilePath $PipeHostExe -Label 'app\native\MovieCatalog.PipeHost.exe'
+$expectedManifestPipeSha = ([string]$manifest.pipeHost.exeSha256).Trim().ToLowerInvariant()
+if ($actualPipeHostSha -ne $expectedManifestPipeSha) {
+  Fail "Staged app\native\MovieCatalog.PipeHost.exe SHA-256 mismatch. Expected: $expectedManifestPipeSha, Actual: $actualPipeHostSha"
 }
-$actualTraySha = (Get-FileHash -LiteralPath $TrayExe -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actualTraySha -ne $manifest.tray.exeSha256.ToLowerInvariant()) {
-  Fail "Staged tray\MovieCatalog.Tray.exe SHA-256 mismatch."
+$actualTraySha = Get-Sha256Lower -FilePath $TrayExe -Label 'tray\MovieCatalog.Tray.exe'
+$expectedManifestTraySha = ([string]$manifest.tray.exeSha256).Trim().ToLowerInvariant()
+if ($actualTraySha -ne $expectedManifestTraySha) {
+  Fail "Staged tray\MovieCatalog.Tray.exe SHA-256 mismatch. Expected: $expectedManifestTraySha, Actual: $actualTraySha"
 }
 
 function Read-PeHeaderInfo([string]$ExePath) {
   $fs = [System.IO.File]::OpenRead($ExePath)
+  $br = $null
   try {
+    if ($fs.Length -lt 0x40) { Fail "Executable is truncated (smaller than DOS header): $ExePath" }
     $br = New-Object System.IO.BinaryReader($fs)
     $dosMagic = $br.ReadUInt16()
     if ($dosMagic -ne 0x5A4D) { Fail "Not a valid PE MZ header: $ExePath" }
     $fs.Seek(0x3C, [System.IO.SeekOrigin]::Begin) | Out-Null
     $peOffset = $br.ReadInt32()
+    if ($peOffset -lt 0 -or ($peOffset + 96) -gt $fs.Length) {
+      Fail "Invalid PE header offset ($peOffset) in: $ExePath"
+    }
     $fs.Seek($peOffset, [System.IO.SeekOrigin]::Begin) | Out-Null
     $peSig = $br.ReadUInt32()
     if ($peSig -ne 0x00004550) { Fail "Not a valid PE signature: $ExePath" }
     $machine = $br.ReadUInt16()
     $fs.Seek(18, [System.IO.SeekOrigin]::Current) | Out-Null # skip remainder of COFF header to OptionalHeader
     $optMagic = $br.ReadUInt16()
-    $fs.Seek(66, [System.IO.SeekOrigin]::Current) | Out-Null # offset 68 in PE32+ OptionalHeader is Subsystem
+    $fs.Seek(66, [System.IO.SeekOrigin]::Current) | Out-Null # offset 68 in PE32/PE32+ OptionalHeader is Subsystem
     $subsystem = $br.ReadUInt16()
-    return [ordered]@{ Machine = $machine; OptionalMagic = $optMagic; Subsystem = $subsystem }
+    return [ordered]@{ Machine = [int]$machine; OptionalMagic = [int]$optMagic; Subsystem = [int]$subsystem }
   } finally {
+    if ($null -ne $br) { $br.Dispose() }
     $fs.Dispose()
   }
 }
 
 $pipeHostPe = Read-PeHeaderInfo -ExePath $PipeHostExe
+if ($null -eq $pipeHostPe) {
+  Fail "Failed to inspect PE header for MovieCatalog.PipeHost.exe."
+}
 if ($pipeHostPe.Machine -ne 0x8664) {
-  Fail "MovieCatalog.PipeHost.exe is not x64 (Machine=0x$($pipeHostPe.Machine.ToString('X4')))."
+  Fail ("MovieCatalog.PipeHost.exe is not x64 (Machine=0x{0:X4})." -f $pipeHostPe.Machine)
 }
 $trayPe = Read-PeHeaderInfo -ExePath $TrayExe
+if ($null -eq $trayPe) {
+  Fail "Failed to inspect PE header for MovieCatalog.Tray.exe."
+}
 if ($trayPe.Machine -ne 0x8664 -or $trayPe.Subsystem -ne 2) {
-  Fail "MovieCatalog.Tray.exe must be an x64 Windows GUI (WinExe) binary (Machine=0x$($trayPe.Machine.ToString('X4')), Subsystem=$($trayPe.Subsystem))."
+  Fail ("MovieCatalog.Tray.exe must be an x64 Windows GUI (WinExe) binary (Machine=0x{0:X4}, Subsystem={1})." -f $trayPe.Machine, $trayPe.Subsystem)
 }
 
 # 4. Verify required entry points, scripts, static assets, and fonts
@@ -335,17 +368,28 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 Push-Location $AppDir
 try {
-  $probeLines = @(& $RuntimeNode $tmpProbe)
+  $probeLines = @(& $RuntimeNode $tmpProbe 2>&1)
   if ($LASTEXITCODE -ne 0) {
-    Fail "Bundled runtime module verification failed inside $AppDir"
+    Fail "Bundled runtime module verification failed inside $AppDir (exit $LASTEXITCODE): $($probeLines -join "`n")"
   }
-  $probeOut = (($probeLines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -Last 1).Trim()
+  $nonEmptyProbe = @($probeLines | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+  if ($nonEmptyProbe.Count -eq 0) {
+    Fail "Bundled runtime module verification produced no output inside $AppDir."
+  }
+  $probeOut = ([string]$nonEmptyProbe[$nonEmptyProbe.Count - 1]).Trim()
 } finally {
   Pop-Location
   Remove-Item -LiteralPath $tmpProbe -Force -ErrorAction SilentlyContinue
 }
 
-$probe = $probeOut | ConvertFrom-Json
+try {
+  $probe = $probeOut | ConvertFrom-Json
+} catch {
+  Fail "Bundled runtime module verification returned invalid JSON ('$probeOut'): $_"
+}
+if ($null -eq $probe) {
+  Fail "Bundled runtime module verification parsed as null ('$probeOut')."
+}
 if ($probe.sharpDirExists -and -not $probe.sharpLoaded) {
   Fail "sharp is installed in node_modules but failed native verification: $($probe.sharpError)"
 }
@@ -354,18 +398,56 @@ if ($RequireSharp -and -not $probe.sharpLoaded) {
 }
 
 # 8. Verify headless Tray companion startup, single-instance guard, and SCM query
-$trayVerifyOut = @(& $TrayExe '--verify-startup' 2>&1)
-if ($LASTEXITCODE -ne 0) {
-  Fail "MovieCatalog.Tray.exe --verify-startup failed (exit $LASTEXITCODE): $($trayVerifyOut -join "`n")"
+# Use explicit ProcessStartInfo stdout/stderr redirection so WinExe (Windows GUI subsystem)
+# output is deterministically captured without PowerShell console-detachment quirks.
+$trayPsi = New-Object System.Diagnostics.ProcessStartInfo
+$trayPsi.FileName = $TrayExe
+$trayPsi.Arguments = '--verify-startup'
+$trayPsi.WorkingDirectory = $TrayDir
+$trayPsi.UseShellExecute = $false
+$trayPsi.CreateNoWindow = $true
+$trayPsi.RedirectStandardOutput = $true
+$trayPsi.RedirectStandardError = $true
+
+$trayProc = New-Object System.Diagnostics.Process
+$trayProc.StartInfo = $trayPsi
+try {
+  if (-not $trayProc.Start()) {
+    Fail "Failed to launch $TrayExe --verify-startup."
+  }
+  $stdoutTask = $trayProc.StandardOutput.ReadToEndAsync()
+  $stderrTask = $trayProc.StandardError.ReadToEndAsync()
+  if (-not $trayProc.WaitForExit(20000)) {
+    try { $trayProc.Kill() } catch { }
+    Fail "MovieCatalog.Tray.exe --verify-startup timed out after 20s."
+  }
+  $trayStdout = $stdoutTask.GetAwaiter().GetResult()
+  $trayStderr = $stderrTask.GetAwaiter().GetResult()
+  $trayExitCode = $trayProc.ExitCode
+} finally {
+  $trayProc.Dispose()
 }
-$trayVerifyJson = (($trayVerifyOut | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -Last 1).Trim()
-$trayVerify = $trayVerifyJson | ConvertFrom-Json
-if (-not $trayVerify.verifyStartupOk -or -not $trayVerify.singleInstanceOk) {
+
+if ($trayExitCode -ne 0) {
+  Fail "MovieCatalog.Tray.exe --verify-startup exited with code $trayExitCode. Stdout: '$trayStdout' Stderr: '$trayStderr'"
+}
+$trayVerifyLines = @(([string]$trayStdout) -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+if ($trayVerifyLines.Count -eq 0) {
+  Fail "MovieCatalog.Tray.exe --verify-startup produced no stdout output (exit $trayExitCode). Stderr: '$trayStderr'"
+}
+$trayVerifyJson = ([string]$trayVerifyLines[$trayVerifyLines.Count - 1]).Trim()
+try {
+  $trayVerify = $trayVerifyJson | ConvertFrom-Json
+} catch {
+  Fail "MovieCatalog.Tray.exe --verify-startup returned invalid JSON ('$trayVerifyJson'): $_"
+}
+if ($null -eq $trayVerify -or -not $trayVerify.verifyStartupOk -or -not $trayVerify.singleInstanceOk) {
   Fail "MovieCatalog.Tray.exe --verify-startup returned invalid health payload: $trayVerifyJson"
 }
 
 # Calculate total staged package size
-$totalBytes = (Get-ChildItem -LiteralPath $PackageDir -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
+$measure = Get-ChildItem -LiteralPath $PackageDir -Recurse -File -Force | Measure-Object -Property Length -Sum
+$totalBytes = if ($null -ne $measure -and $null -ne $measure.Sum) { [long]$measure.Sum } else { 0L }
 $sizeMB = [Math]::Round($totalBytes / 1MB, 2)
 
 $summary = [ordered]@{
