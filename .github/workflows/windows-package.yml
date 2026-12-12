@@ -21,6 +21,8 @@ jobs:
       PINNED_NODE_SHA256: "247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a"
       PINNED_WINSW_VERSION: "2.14.2"
       PINNED_WINSW_SHA256: "77bc980a0ad882ada588d7682ad4281fcdf4a540e6dd599e35d3a28d1f622448"
+      PINNED_INNO_VERSION: "6.4.3"
+      PINNED_INNO_SHA256: "f3c42116542c4cc57263c5ba6c4feabfc49fe771f2f98a79d2f7628b8762723b"
 
     steps:
       - name: Checkout repository
@@ -117,5 +119,41 @@ jobs:
         with:
           name: MovieCatalog-v6.0.1-windows-x64-package
           path: ${{ runner.temp }}\MovieCatalog-v6.0.1-windows-x64-package.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Build Windows x64 Inno Setup installer
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP 'stage\MovieCatalog-Windows-x64'
+          $installerOutDir = Join-Path $env:RUNNER_TEMP 'installer'
+          $innoToolDir = Join-Path $env:RUNNER_TEMP "tools\inno-$($env:PINNED_INNO_VERSION)"
+          & scripts/windows/build-installer.ps1 `
+            -StageDir $stageDir `
+            -OutputDir $installerOutDir `
+            -OutputBaseFilename 'MovieCatalog-Setup-x64' `
+            -InnoVersion $env:PINNED_INNO_VERSION `
+            -InnoSha256 $env:PINNED_INNO_SHA256 `
+            -ToolDir $innoToolDir
+
+      - name: Verify Windows x64 installer lifecycle (install, tray probe, upgrade, uninstall, edge cases)
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP 'stage\MovieCatalog-Windows-x64'
+          $installerExe = Join-Path $env:RUNNER_TEMP 'installer\MovieCatalog-Setup-x64.exe'
+          $innoToolDir = Join-Path $env:RUNNER_TEMP "tools\inno-$($env:PINNED_INNO_VERSION)"
+          & scripts/windows/test-installer.ps1 `
+            -InstallerExe $installerExe `
+            -StageDir $stageDir `
+            -ExpectedWinSwSha256 $env:PINNED_WINSW_SHA256 `
+            -InnoVersion $env:PINNED_INNO_VERSION `
+            -InnoSha256 $env:PINNED_INNO_SHA256 `
+            -ToolDir $innoToolDir
+
+      - name: Upload Windows x64 installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MovieCatalog-v6.0.1-windows-x64-setup
+          path: |
+            ${{ runner.temp }}\installer\MovieCatalog-Setup-x64.exe
+            ${{ runner.temp }}\installer\MovieCatalog-Setup-x64.exe.sha256
           if-no-files-found: error
           retention-days: 14
