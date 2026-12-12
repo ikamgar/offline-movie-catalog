@@ -486,9 +486,17 @@ function Assert-ServiceAutoStartAndRecoveryConfig([string]$Context) {
   $qcLines = @(& sc.exe qc MovieCatalogService 2>&1)
   $qcExit = $LASTEXITCODE
   $qcText = ($qcLines | ForEach-Object { [string]$_ }) -join "`n"
-  if ($qcExit -ne 0 -or ($qcText -notmatch 'AUTO_START') -or ($qcText -notmatch 'LocalService')) {
+  if ($qcExit -ne 0 -or ($qcText -notmatch 'AUTO_START') -or ($qcText -match 'DELAYED') -or ($qcText -notmatch 'LocalService')) {
     Dump-InstallerDiagnostics "[$Context] sc.exe qc check failed"
-    Fail "[$Context] MovieCatalogService SCM auto-start/account configuration mismatch (exit $qcExit): $qcText"
+    Fail "[$Context] MovieCatalogService SCM auto-start/account configuration mismatch (expected immediate AUTO_START without DELAYED, LocalService; exit $qcExit): $qcText"
+  }
+  $svcRegPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\MovieCatalogService'
+  if (Test-Path -LiteralPath $svcRegPath) {
+    $svcReg = Get-ItemProperty -LiteralPath $svcRegPath -ErrorAction SilentlyContinue
+    if ($null -ne $svcReg -and $svcReg.PSObject.Properties.Match('DelayedAutostart').Count -gt 0 -and [int]$svcReg.DelayedAutostart -ne 0) {
+      Dump-InstallerDiagnostics "[$Context] DelayedAutostart registry value is non-zero"
+      Fail "[$Context] MovieCatalogService registry DelayedAutostart is $($svcReg.DelayedAutostart) (expected 0 or absent)."
+    }
   }
   $qfLines = @(& sc.exe qfailure MovieCatalogService 2>&1)
   $qfExit = $LASTEXITCODE
@@ -731,7 +739,17 @@ try {
   $sentinelFiles = @($sentinelPoster, $sentinelOrders, $sentinelMeta, $sentinelAuth, $sentinelBackup, $sentinelConfig)
   $beforeUpgradeHashes = Get-FileHashesMap -FilePaths $sentinelFiles
 
-  # Upgrade to current build (6.0.1) silently over running 6.0.0
+  # Simulate an existing installation that had DelayedAutostart enabled (e.g. pre-fix WinSW <delayedAutoStart> quirk)
+  $delayOut = @(& sc.exe config MovieCatalogService start= delayed-auto 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    Fail "[Suite C1 (pre-upgrade)] Failed to set simulated delayed-auto start mode: $($delayOut -join ' ')"
+  }
+  $preDelayQc = (@(& sc.exe qc MovieCatalogService 2>&1) | ForEach-Object { [string]$_ }) -join "`n"
+  if ($preDelayQc -notmatch 'DELAYED') {
+    Fail "[Suite C1 (pre-upgrade)] Expected sc.exe qc to show DELAYED before upgrade simulation, got: $preDelayQc"
+  }
+
+  # Upgrade to current build silently over running previous build
   $upgradeRes = Invoke-SilentExecutable -ExePath $InstallerExe -LogName 'suite-c1-upgrade-to-current.log'
   if ($upgradeRes.exitCode -ne 0) {
     Dump-InstallerDiagnostics "Suite C1 upgrade ($PreviousTestVersion -> $ExpectedVersion) failed"
@@ -740,16 +758,17 @@ try {
 
   Assert-ArpEntry -ExpectedVer $ExpectedVersion -Context 'Suite C1 (post-upgrade)'
   $null = Assert-ServiceInstalledAndRunning -Context 'Suite C1 (post-upgrade)'
+  Assert-ServiceAutoStartAndRecoveryConfig -Context 'Suite C1 (post-upgrade)'
   Assert-NarrowAcls -Context 'Suite C1 (post-upgrade)'
   Assert-FirewallSinglePrivateRule -ExpectedPort 3000 -Context 'Suite C1 (post-upgrade)'
   Assert-HkcuTrayStartup -Context 'Suite C1 (post-upgrade)'
   Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite C1 (post-upgrade)'
   $null = Assert-TrayPipeProbeHealthy -Context 'Suite C1 (post-upgrade)'
   Assert-FileHashesUnchanged -BeforeMap $beforeUpgradeHashes -Context 'Suite C1 (post-upgrade)'
-  Write-Host "Suite C1 passed: real version-stamped upgrade $PreviousTestVersion -> $ExpectedVersion preserved all $($sentinelFiles.Count) ProgramData files byte-for-byte."
+  Write-Host "Suite C1 passed: real version-stamped upgrade $PreviousTestVersion -> $ExpectedVersion cleared delayed auto-start and preserved all $($sentinelFiles.Count) ProgramData files byte-for-byte."
 
   # =========================================================================
-  # C2. Same-Version Idempotent Reinstall (6.0.1 -> 6.0.1)
+  # C2. Same-Version Idempotent Reinstall
   # =========================================================================
   Write-Host "=== Suite C2: Same-Version Idempotent Reinstall ($ExpectedVersion -> $ExpectedVersion) ==="
   $sameVerRes = Invoke-SilentExecutable -ExePath $InstallerExe -LogName 'suite-c2-same-version.log'
@@ -759,6 +778,7 @@ try {
   }
   Assert-ArpEntry -ExpectedVer $ExpectedVersion -Context 'Suite C2'
   $null = Assert-ServiceInstalledAndRunning -Context 'Suite C2'
+  Assert-ServiceAutoStartAndRecoveryConfig -Context 'Suite C2'
   Assert-FirewallSinglePrivateRule -ExpectedPort 3000 -Context 'Suite C2'
   Assert-HkcuTrayStartup -Context 'Suite C2'
   Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite C2'

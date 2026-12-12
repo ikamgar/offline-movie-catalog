@@ -113,7 +113,6 @@ $xmlContent = @"
   </serviceaccount>
 
   <startmode>Automatic</startmode>
-  <delayedAutoStart>false</delayedAutoStart>
 
   <onfailure action="restart" delay="5 sec"/>
   <onfailure action="restart" delay="15 sec"/>
@@ -157,6 +156,7 @@ if ($null -eq $existing) {
   $action = 'installed'
 }
 
+$autoStartMode = Set-MovieCatalogServiceImmediateAutoStart -ServiceName $Script:MovieCatalogServiceId
 $scmUsersAclAction = Set-MovieCatalogServiceControlPermissions -ServiceName $Script:MovieCatalogServiceId
 
 $installedInfo = Get-MovieCatalogServiceInfo
@@ -170,6 +170,7 @@ $result = [ordered]@{
   serviceName = $installedInfo.Name
   state = $installedInfo.State
   startMode = $installedInfo.StartMode
+  autoStartMode = $autoStartMode
   account = $installedInfo.StartName
   packageDir = $paths.PackageRoot
   serviceExe = $paths.ServiceExe

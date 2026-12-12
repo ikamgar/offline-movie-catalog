@@ -384,3 +384,27 @@ function Set-MovieCatalogServiceControlPermissions([string]$ServiceName = $Scrip
   }
   return 'applied'
 }
+
+function Set-MovieCatalogServiceImmediateAutoStart([string]$ServiceName = $Script:MovieCatalogServiceId) {
+  # Explicitly set SCM start type to immediate Automatic (non-delayed) so upgrades/reinstalls
+  # clear any pre-existing DelayedAutostart flag (e.g. from WinSW <delayedAutoStart> quirk).
+  $cfgRes = Invoke-NativeCommand -FilePath 'sc.exe' -Arguments @('config', $ServiceName, 'start=', 'auto')
+  if ($cfgRes.ExitCode -ne 0) {
+    Fail "sc.exe config '$ServiceName' start= auto failed (exit $($cfgRes.ExitCode)): $($cfgRes.Text)"
+  }
+
+  $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
+  if (Test-Path -LiteralPath $regPath) {
+    $regItem = Get-ItemProperty -LiteralPath $regPath -ErrorAction SilentlyContinue
+    if ($null -ne $regItem -and $regItem.PSObject.Properties.Match('DelayedAutostart').Count -gt 0 -and [int]$regItem.DelayedAutostart -ne 0) {
+      Set-ItemProperty -LiteralPath $regPath -Name 'DelayedAutostart' -Value 0 -Type DWord -Force
+    }
+  }
+
+  $qcRes = Invoke-NativeCommand -FilePath 'sc.exe' -Arguments @('qc', $ServiceName)
+  $qcText = ($qcRes.Output -join "`n")
+  if ($qcRes.ExitCode -ne 0 -or ($qcText -notmatch 'AUTO_START') -or ($qcText -match 'DELAYED')) {
+    Fail "Failed to verify immediate AUTO_START (non-delayed) for '$ServiceName': $qcText"
+  }
+  return 'immediate-auto'
+}

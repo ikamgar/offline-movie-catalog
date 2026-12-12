@@ -338,10 +338,25 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
       'Suite E3 & E4: Recovery',
       'manualOnlyNotVerifiedInCi',
       'windowsRebootAutoStart',
-      'secondDeviceLanAccess'
+      'secondDeviceLanAccess',
+      "($qcText -match 'DELAYED')",
+      'start= delayed-auto'
     ]) {
       assert.ok(testInstaller.includes(e2eCheck), `test-installer.ps1 missing Phase 5 E2E check: ${e2eCheck}`);
     }
+
+    // Immediate (non-delayed) AUTO_START contracts across XML template, install-service.ps1, and service-common.ps1
+    const svcXml = readRepoFile('scripts', 'windows', 'MovieCatalogService.xml');
+    const installSvc = readRepoFile('scripts', 'windows', 'install-service.ps1');
+    const svcCommon = readRepoFile('scripts', 'windows', 'service-common.ps1');
+    assert.ok(svcXml.includes('<startmode>Automatic</startmode>'));
+    assert.equal(/<delayedAutoStart\b/i.test(svcXml), false, 'MovieCatalogService.xml must not include <delayedAutoStart>');
+    assert.ok(installSvc.includes('<startmode>Automatic</startmode>'));
+    assert.equal(/<delayedAutoStart\b/i.test(installSvc), false, 'install-service.ps1 must not include <delayedAutoStart>');
+    assert.ok(svcCommon.includes('function Set-MovieCatalogServiceImmediateAutoStart'), 'service-common.ps1 must define Set-MovieCatalogServiceImmediateAutoStart');
+    assert.ok(svcCommon.includes("@('config', $ServiceName, 'start=', 'auto')"), 'Set-MovieCatalogServiceImmediateAutoStart must explicitly clear delayed auto-start via sc.exe config');
+    assert.ok(svcCommon.includes('DelayedAutostart'), 'Set-MovieCatalogServiceImmediateAutoStart must clear registry DelayedAutostart when non-zero');
+    assert.ok(installSvc.includes('Set-MovieCatalogServiceImmediateAutoStart'), 'install-service.ps1 must reconcile immediate AUTO_START on clean install and upgrade/reinstall');
   });
 
   it('Phase 5: release-windows.yml enforces strict tag gating, pinned SHA actions, single build, SHA-256 verification, and least-privilege publish permissions', () => {

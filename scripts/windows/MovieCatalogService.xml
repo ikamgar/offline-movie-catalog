@@ -13,7 +13,6 @@
   </serviceaccount>
 
   <startmode>Automatic</startmode>
-  <delayedAutoStart>false</delayedAutoStart>
 
   <onfailure action="restart" delay="5 sec"/>
   <onfailure action="restart" delay="15 sec"/>

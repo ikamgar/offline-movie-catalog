@@ -218,6 +218,11 @@ describe('Phase 2 - Windows Service config, graceful stop, and packaging contrac
     ]) {
       assert.ok(xml.includes(requiredFragment), `MovieCatalogService.xml missing: ${requiredFragment}`);
     }
+    assert.equal(/<delayedAutoStart\b/i.test(xml), false, 'MovieCatalogService.xml must NOT contain <delayedAutoStart> (WinSW v2 treats its presence as enabling delayed auto-start)');
+
+    const installSvcScript = fs.readFileSync(path.join(REPO, 'scripts', 'windows', 'install-service.ps1'), 'utf8');
+    assert.ok(installSvcScript.includes('<startmode>Automatic</startmode>'), 'install-service.ps1 generated XML must keep <startmode>Automatic</startmode>');
+    assert.equal(/<delayedAutoStart\b/i.test(installSvcScript), false, 'install-service.ps1 generated XML must NOT contain <delayedAutoStart>');
 
     const license = fs.readFileSync(path.join(REPO, 'scripts', 'windows', 'WinSW-LICENSE.txt'), 'utf8');
     assert.ok(license.includes('MIT License'), 'WinSW-LICENSE.txt must retain MIT License header');
