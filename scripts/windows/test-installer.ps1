@@ -60,6 +60,16 @@ $null = New-Item -ItemType Directory -Path $Script:LogScratchDir -Force
 
 function Dump-InstallerDiagnostics([string]$Reason) {
   Write-Host "=== INSTALLER DIAGNOSTICS ($Reason) ==="
+  try {
+    $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='MovieCatalogService'" -ErrorAction SilentlyContinue
+    if ($null -eq $svc) {
+      Write-Host '--- Service Status: MovieCatalogService NOT INSTALLED ---'
+    } else {
+      Write-Host "--- Service Status: Name=$($svc.Name) State=$($svc.State) StartMode=$($svc.StartMode) PID=$($svc.ProcessId) Account=$($svc.StartName) PathName=$($svc.PathName) ---"
+    }
+  } catch {
+    Write-Host "--- Service Status: query failed ($($_.Exception.Message)) ---"
+  }
   $svcLogsDir = Join-Path $Script:ProgramDataDir 'logs'
   $priorityLogs = @('post-install.log', 'pre-install.log', 'uninstall.log')
   if (Test-Path -LiteralPath $svcLogsDir -PathType Container) {
@@ -298,46 +308,131 @@ function Assert-NarrowAcls([string]$Context) {
 }
 
 function Assert-HttpAndWsHealthy([int]$Port, [string]$ExpectedVer, [string]$Context) {
-  $cfgResp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/config" -UseBasicParsing -TimeoutSec 5
-  if ($cfgResp.StatusCode -ne 200) {
-    Fail "[$Context] GET /api/config returned HTTP $($cfgResp.StatusCode)."
-  }
-  $cfg = $cfgResp.Content | ConvertFrom-Json
-  if ([string]$cfg.version -ne $ExpectedVer) {
-    Fail "[$Context] GET /api/config version mismatch: expected '$ExpectedVer', actual '$($cfg.version)'."
+  $configUrl = "http://127.0.0.1:$Port/api/config"
+  $moviesUrl = "http://127.0.0.1:$Port/api/movies"
+  $httpDeadline = (Get-Date).AddSeconds(15)
+  $cfgStatus = $null
+  $cfgVersion = ''
+  $moviesStatus = $null
+  $lastHttpErr = ''
+  $httpReady = $false
+
+  while ((Get-Date) -lt $httpDeadline) {
+    $cfgStatus = $null
+    $cfgVersion = ''
+    $moviesStatus = $null
+    $lastHttpErr = ''
+    try {
+      $cfgResp = Invoke-WebRequest -Uri $configUrl -UseBasicParsing -TimeoutSec 5
+      $cfgStatus = [int]$cfgResp.StatusCode
+      if ($cfgStatus -ne 200) {
+        $lastHttpErr = "GET /api/config returned HTTP $cfgStatus"
+      } else {
+        $cfg = $cfgResp.Content | ConvertFrom-Json
+        $cfgVersion = [string]$cfg.version
+        if ($cfgVersion -ne $ExpectedVer) {
+          $lastHttpErr = "GET /api/config version mismatch: expected '$ExpectedVer', actual '$cfgVersion'"
+        } else {
+          $moviesResp = Invoke-WebRequest -Uri $moviesUrl -UseBasicParsing -TimeoutSec 5
+          $moviesStatus = [int]$moviesResp.StatusCode
+          if ($moviesStatus -ne 200) {
+            $lastHttpErr = "GET /api/movies returned HTTP $moviesStatus"
+          } else {
+            $httpReady = $true
+            break
+          }
+        }
+      }
+    } catch {
+      $lastHttpErr = $_.Exception.Message
+    }
+    Start-Sleep -Milliseconds 500
   }
 
-  $moviesResp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/api/movies" -UseBasicParsing -TimeoutSec 5
-  if ($moviesResp.StatusCode -ne 200) {
-    Fail "[$Context] GET /api/movies returned HTTP $($moviesResp.StatusCode)."
+  $httpSummary = "configUrl=$configUrl status=$cfgStatus version='$cfgVersion' (expected '$ExpectedVer'); moviesUrl=$moviesUrl status=$moviesStatus; error='$lastHttpErr'"
+  if (-not $httpReady) {
+    Write-Host "[$Context] HTTP readiness probe failed: $httpSummary"
+    Dump-InstallerDiagnostics "[$Context] HTTP readiness failed"
+    Fail "[$Context] HTTP readiness probe failed within 15s ($httpSummary)."
   }
 
-  # Verify WebSocket hello:ack using bundled node.exe
+  # Verify WebSocket hello -> hello:ack handshake using bundled node.exe (exact server/realtime/ws-server.js protocol)
   $nodeExe = Join-Path $Script:InstallDir 'runtime\node.exe'
+  $wsUrl = "ws://127.0.0.1:$Port"
   $wsProbeScript = @"
 const WebSocket = require(require('path').join(process.cwd(), 'node_modules', 'ws'));
 const ws = new WebSocket('ws://127.0.0.1:$Port');
-const timer = setTimeout(() => { console.error('WS timeout'); process.exit(1); }, 8000);
-ws.on('open', () => ws.send(JSON.stringify({ type: 'hello', role: 'customer', protocol: 2 })));
+let opened = false;
+let done = false;
+const seen = [];
+const finish = (code, out, isErr) => {
+  if (done) return;
+  done = true;
+  clearTimeout(timer);
+  try { ws.close(); } catch {}
+  if (isErr) console.error(out); else console.log(out);
+  process.exit(code);
+};
+const timer = setTimeout(() => {
+  finish(1, 'WS timeout after 8000ms (opened=' + opened + ', seen=' + JSON.stringify(seen) + ')', true);
+}, 8000);
+ws.on('open', () => {
+  opened = true;
+  ws.send(JSON.stringify({ type: 'hello', payload: { role: 'customer' } }));
+});
 ws.on('message', (raw) => {
-  const msg = JSON.parse(String(raw));
-  if (msg.type === 'hello:ack') {
-    clearTimeout(timer);
-    ws.close();
-    console.log(JSON.stringify(msg));
-    process.exit(0);
+  let msg;
+  try {
+    msg = JSON.parse(String(raw));
+  } catch (err) {
+    finish(1, 'WS non-JSON frame: ' + String(raw).slice(0, 200), true);
+    return;
+  }
+  seen.push(msg && msg.type ? msg.type : typeof msg);
+  if (msg && msg.type === 'hello:ack') {
+    if (!msg.payload || msg.payload.role !== 'customer' || typeof msg.payload.protocol !== 'number') {
+      finish(1, 'WS invalid hello:ack payload: ' + JSON.stringify(msg), true);
+      return;
+    }
+    finish(0, JSON.stringify(msg), false);
+    return;
+  }
+  if (msg && (msg.type === 'hello:error' || msg.type === 'error')) {
+    finish(2, 'WS server rejected handshake: ' + JSON.stringify(msg), true);
   }
 });
-ws.on('error', (err) => { console.error(err.message); process.exit(1); });
+ws.on('close', (code, reasonBuf) => {
+  const reason = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString('utf8') : String(reasonBuf || '');
+  finish(opened ? 2 : 1, 'WS closed before hello:ack (code=' + code + ', reason=' + reason + ', opened=' + opened + ', seen=' + JSON.stringify(seen) + ')', true);
+});
+ws.on('error', (err) => {
+  finish(1, 'WS error (' + (err.code || 'ERR') + '): ' + err.message, true);
+});
 "@
   $tmpWs = Join-Path $Script:LogScratchDir 'ws-probe.cjs'
   $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
   [System.IO.File]::WriteAllText($tmpWs, $wsProbeScript, $utf8NoBom)
   Push-Location (Join-Path $Script:InstallDir 'app')
   try {
-    $wsOut = @(& $nodeExe $tmpWs 2>&1)
-    if ($LASTEXITCODE -ne 0) {
-      Fail "[$Context] WebSocket probe failed (exit $LASTEXITCODE): $($wsOut -join ' ')"
+    $wsDeadline = (Get-Date).AddSeconds(15)
+    $wsExit = 1
+    $wsOutText = ''
+    while ($true) {
+      $global:LASTEXITCODE = 0
+      $wsOut = @(& $nodeExe $tmpWs 2>&1)
+      $wsExit = $LASTEXITCODE
+      $wsOutText = ($wsOut -join ' ').Trim()
+      if ($wsExit -eq 0) {
+        break
+      }
+      # Exit code 2 indicates explicit protocol/handshake rejection or server close: fail immediately
+      if ($wsExit -eq 2 -or (Get-Date) -ge $wsDeadline) {
+        Write-Host "[$Context] WebSocket probe failed against $wsUrl (exit $wsExit): $wsOutText"
+        Write-Host "[$Context] Preceding HTTP probe result: $httpSummary"
+        Dump-InstallerDiagnostics "[$Context] WebSocket probe failed"
+        Fail "[$Context] WebSocket probe failed (exit $wsExit): $wsOutText"
+      }
+      Start-Sleep -Milliseconds 500
     }
   } finally {
     Pop-Location

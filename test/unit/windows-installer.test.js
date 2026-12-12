@@ -14,8 +14,15 @@
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const WebSocketServer = require('../../server/realtime/ws-server');
+const { stopAuthCleanup } = require('../../server/auth/auth');
+
+const execFileAsync = promisify(execFile);
 
 const REPO = path.join(__dirname, '..', '..');
 const PINNED_INNO_VERSION = '6.4.3';
@@ -254,6 +261,50 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
       '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
     ]) {
       assert.ok(readme.includes(docFragment), `README.md missing Windows installer documentation for: ${docFragment}`);
+    }
+  });
+
+  it('test-installer.ps1 WebSocket probe completes hello -> hello:ack against real WebSocketServer and prints full diagnostics on failure', async () => {
+    const testInstaller = readRepoFile('scripts', 'windows', 'test-installer.ps1');
+
+    // Verify diagnostics capture service status, HTTP summary, and log tails on HTTP/WS failure
+    assert.ok(testInstaller.includes('Service Status: Name='), 'Dump-InstallerDiagnostics must print MovieCatalogService status');
+    assert.ok(testInstaller.includes('Dump-InstallerDiagnostics "[$Context] HTTP readiness failed"'));
+    assert.ok(testInstaller.includes('Dump-InstallerDiagnostics "[$Context] WebSocket probe failed"'));
+    assert.ok(testInstaller.includes('Preceding HTTP probe result: $httpSummary'));
+
+    // Extract the exact JS probe embedded in test-installer.ps1 and run it against a live WebSocketServer
+    const match = testInstaller.match(/\$wsProbeScript\s*=\s*@"[\r\n]+([\s\S]*?)[\r\n]+"@/);
+    assert.ok(match, 'Could not extract $wsProbeScript from test-installer.ps1');
+
+    const httpServer = http.createServer((_req, res) => {
+      res.writeHead(200);
+      res.end('ok');
+    });
+    const stubOrders = {
+      getAll: () => [],
+      subscribe: () => () => {}
+    };
+    const wsServer = new WebSocketServer(httpServer, stubOrders);
+
+    await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    const { port } = httpServer.address();
+
+    try {
+      const probeCode = match[1].replace(/\$Port\b/g, String(port));
+      const { stdout } = await execFileAsync(process.execPath, ['-e', probeCode], {
+        cwd: REPO,
+        encoding: 'utf8',
+        timeout: 10000
+      });
+      const ack = JSON.parse(stdout.trim());
+      assert.equal(ack.type, 'hello:ack');
+      assert.equal(ack.payload.role, 'customer');
+      assert.equal(typeof ack.payload.protocol, 'number');
+    } finally {
+      wsServer.close();
+      stopAuthCleanup();
+      await new Promise((resolve) => httpServer.close(resolve));
     }
   });
 });
