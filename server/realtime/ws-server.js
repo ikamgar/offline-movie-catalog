@@ -976,6 +976,14 @@ class WebSocketServer {
   }
 
   /**
+   * Get total connected WebSocket client count.
+   * @returns {number}
+   */
+  getClientCount() {
+    return this._wss && this._wss.clients ? this._wss.clients.size : 0;
+  }
+
+  /**
    * Close all manager sockets that were authenticated with the given token.
    * Called when a session is invalidated (logout or expiry).
    *

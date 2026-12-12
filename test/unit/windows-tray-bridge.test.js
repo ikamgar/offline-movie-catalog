@@ -268,4 +268,49 @@ describe('Phase 3 - Windows Tray Bridge & Security Contracts', () => {
     assert.ok(workflow.includes('dotnet test windows/MovieCatalog.sln -c Release'));
     assert.ok(workflow.includes('test-tray-integration.ps1'));
   });
+
+  it('real server.getServiceRuntimeStatus() and wsServer.getClientCount() return numeric connected client count', async () => {
+    const WebSocket = require('ws');
+    const { createServer } = require('../../server');
+    const WebSocketServer = require('../../server/realtime/ws-server');
+
+    assert.equal(WebSocketServer.prototype.getClientCount.call({}), 0);
+
+    const dir = makeTmpDir('mc-runtime-status-');
+    const libraryPath = path.join(dir, 'Library');
+    const dataDir = path.join(dir, 'data');
+    fs.mkdirSync(libraryPath, { recursive: true });
+
+    const server = createServer({ port: 0, libraryPath, dataDir, quiet: true });
+    let ws = null;
+    try {
+      const { port } = await server.start();
+
+      const before = server.getServiceRuntimeStatus();
+      assert.equal(before.serviceReady, true);
+      assert.equal(before.port, port);
+      assert.equal(typeof before.wsClients, 'number');
+      assert.equal(before.wsClients, 0);
+      assert.equal(server.wsServer.getClientCount(), 0);
+
+      ws = new WebSocket(`ws://127.0.0.1:${port}`);
+      await new Promise((resolve, reject) => {
+        ws.once('open', resolve);
+        ws.once('error', reject);
+      });
+
+      const during = server.getServiceRuntimeStatus();
+      assert.equal(typeof during.wsClients, 'number');
+      assert.equal(during.wsClients, 1);
+      assert.equal(server.wsServer.getClientCount(), 1);
+    } finally {
+      if (ws && ws.readyState !== WebSocket.CLOSED) {
+        await new Promise((resolve) => {
+          ws.once('close', resolve);
+          ws.close();
+        });
+      }
+      await server.stop();
+    }
+  });
 });
