@@ -482,6 +482,55 @@ function Assert-FileHashesUnchanged($BeforeMap, [string]$Context) {
   }
 }
 
+function Assert-ServiceAutoStartAndRecoveryConfig([string]$Context) {
+  $qcLines = @(& sc.exe qc MovieCatalogService 2>&1)
+  $qcExit = $LASTEXITCODE
+  $qcText = ($qcLines | ForEach-Object { [string]$_ }) -join "`n"
+  if ($qcExit -ne 0 -or ($qcText -notmatch 'AUTO_START') -or ($qcText -notmatch 'LocalService')) {
+    Dump-InstallerDiagnostics "[$Context] sc.exe qc check failed"
+    Fail "[$Context] MovieCatalogService SCM auto-start/account configuration mismatch (exit $qcExit): $qcText"
+  }
+  $qfLines = @(& sc.exe qfailure MovieCatalogService 2>&1)
+  $qfExit = $LASTEXITCODE
+  $qfText = ($qfLines | ForEach-Object { [string]$_ }) -join "`n"
+  if ($qfExit -ne 0 -or ($qfText -notmatch 'RESTART')) {
+    Dump-InstallerDiagnostics "[$Context] sc.exe qfailure check failed"
+    Fail "[$Context] MovieCatalogService missing SCM failure RESTART recovery action (exit $qfExit): $qfText"
+  }
+}
+
+function Assert-BinaryVersionConsistency([string]$ExpectedVer, [string]$Context) {
+  foreach ($relBin in @('tray\MovieCatalog.Tray.exe', 'app\native\MovieCatalog.PipeHost.exe')) {
+    $binPath = Join-Path $Script:InstallDir $relBin
+    $verInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($binPath)
+    if ([string]::IsNullOrWhiteSpace($verInfo.FileVersion) -or (-not $verInfo.FileVersion.StartsWith($ExpectedVer))) {
+      Fail "[$Context] Installed '$relBin' FileVersion mismatch: expected prefix '$ExpectedVer', got '$($verInfo.FileVersion)'."
+    }
+  }
+}
+
+function Assert-NoOrphanInstallProcesses([string]$Context) {
+  $normInstall = [System.IO.Path]::GetFullPath($Script:InstallDir).TrimEnd('\') + '\'
+  $targetNames = @('node.exe', 'MovieCatalog.PipeHost.exe', 'MovieCatalog.Tray.exe', 'MovieCatalogService.exe')
+  $orphans = @()
+  foreach ($procName in $targetNames) {
+    $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='$procName'" -ErrorAction SilentlyContinue)
+    foreach ($p in $procs) {
+      $exe = [string]$p.ExecutablePath
+      if (-not [string]::IsNullOrWhiteSpace($exe)) {
+        $normExe = [System.IO.Path]::GetFullPath($exe)
+        if ($normExe.StartsWith($normInstall, [System.StringComparison]::OrdinalIgnoreCase)) {
+          $orphans += "$procName (PID=$($p.ProcessId), Path=$normExe)"
+        }
+      }
+    }
+  }
+  if ($orphans.Count -gt 0) {
+    Dump-InstallerDiagnostics "[$Context] Orphan processes left after uninstall"
+    Fail "[$Context] Found orphan process(es) still running from '$($Script:InstallDir)': $($orphans -join '; ')"
+  }
+}
+
 $prevStageCopy = Join-Path $Script:LogScratchDir 'prev-stage'
 $prevInstallerDir = Join-Path $Script:LogScratchDir 'prev-installer'
 $tcpBlocker = $null
@@ -526,7 +575,9 @@ try {
   }
 
   Assert-ArpEntry -ExpectedVer $ExpectedVersion -Context 'Suite A'
-  $null = Assert-ServiceInstalledAndRunning -Context 'Suite A'
+  Assert-BinaryVersionConsistency -ExpectedVer $ExpectedVersion -Context 'Suite A'
+  $svcA = Assert-ServiceInstalledAndRunning -Context 'Suite A'
+  Assert-ServiceAutoStartAndRecoveryConfig -Context 'Suite A'
   Assert-NarrowAcls -Context 'Suite A'
   Assert-FirewallSinglePrivateRule -ExpectedPort 3000 -Context 'Suite A'
   Assert-HkcuTrayStartup -Context 'Suite A'
@@ -535,6 +586,66 @@ try {
   Write-Host '=== Suite B: Installed Tray Headless Probe (no interactive GUI) ==='
   $trayB = Assert-TrayPipeProbeHealthy -Context 'Suite B'
   Write-Host "Suite B passed: Tray --verify-startup reported scmState=$($trayB.scmState), appReady=$($trayB.appReady), pipeAvailable=$($trayB.pipeAvailable), port=$($trayB.port)"
+
+  Write-Host '=== Suite B2: Service Survives Tray Exit ==='
+  $svcPidBeforeTrayExit = [int]$svcA.ProcessId
+  $trayExePath = Join-Path $Script:InstallDir 'tray\MovieCatalog.Tray.exe'
+  $trayProc = $null
+  try {
+    $trayProc = Start-Process -FilePath $trayExePath -WorkingDirectory (Split-Path -Path $trayExePath -Parent) -PassThru
+    Start-Sleep -Seconds 2
+    if ($null -ne $trayProc -and (-not $trayProc.HasExited)) {
+      try { $null = $trayProc.CloseMainWindow() } catch { }
+      if (-not $trayProc.WaitForExit(2000)) {
+        Stop-Process -Id $trayProc.Id -Force -ErrorAction SilentlyContinue
+        $null = $trayProc.WaitForExit(5000)
+      }
+    }
+  } finally {
+    if ($null -ne $trayProc) { $trayProc.Dispose() }
+  }
+  $svcAfterTrayExit = Assert-ServiceInstalledAndRunning -Context 'Suite B2 (post Tray exit)'
+  if ([int]$svcAfterTrayExit.ProcessId -ne $svcPidBeforeTrayExit) {
+    Dump-InstallerDiagnostics 'Suite B2 service PID changed after Tray exit'
+    Fail "[Suite B2] MovieCatalogService PID changed after Tray exit (before=$svcPidBeforeTrayExit, after=$($svcAfterTrayExit.ProcessId))."
+  }
+  Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite B2 (post Tray exit)'
+  $null = Assert-TrayPipeProbeHealthy -Context 'Suite B2 (post Tray exit)'
+  Write-Host "Suite B2 passed: MovieCatalogService stayed Running (PID $svcPidBeforeTrayExit unchanged) and healthy after Tray exit."
+
+  Write-Host '=== Suite E3 & E4: Recovery (Service Stopped While Tray Probes + Tray Before Readiness & Reconnect) ==='
+  $stopScriptA = Join-Path $Script:InstallDir 'service\stop-service.ps1'
+  $global:LASTEXITCODE = 0
+  $stopOutA = @(& $stopScriptA -PackageDir $Script:InstallDir 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    Dump-InstallerDiagnostics 'Suite E3 failed to stop service'
+    Fail "[Suite E3] Failed to stop MovieCatalogService: $($stopOutA -join ' ')"
+  }
+  $trayWhileStopped = Invoke-TrayVerifyStartup -TrayExePath $trayExePath
+  if (-not [bool]$trayWhileStopped.verifyStartupOk -or
+      [string]$trayWhileStopped.scmState -ne 'Stopped' -or
+      [bool]$trayWhileStopped.appReady -or
+      [bool]$trayWhileStopped.pipeAvailable) {
+    Dump-InstallerDiagnostics 'Suite E3 unexpected Tray payload while service Stopped'
+    Fail "[Suite E3] Unexpected Tray probe while service Stopped: $($trayWhileStopped | ConvertTo-Json -Compress)"
+  }
+  Write-Host "Suite E3 passed: Tray probed gracefully while service Stopped (scmState=$($trayWhileStopped.scmState), appReady=$($trayWhileStopped.appReady), pipeAvailable=$($trayWhileStopped.pipeAvailable))."
+
+  # Trigger non-blocking SCM start and probe Tray immediately (before full HTTP/Pipe readiness), then confirm clean reconnect
+  $scStartOut = @(& sc.exe start MovieCatalogService 2>&1)
+  $scStartExit = $LASTEXITCODE
+  if ($scStartExit -ne 0) {
+    Dump-InstallerDiagnostics 'Suite E4 sc.exe start failed'
+    Fail "[Suite E4] sc.exe start MovieCatalogService failed (exit $scStartExit): $($scStartOut -join ' ')"
+  }
+  $trayBeforeReady = Invoke-TrayVerifyStartup -TrayExePath $trayExePath
+  if (-not [bool]$trayBeforeReady.verifyStartupOk -or (-not [bool]$trayBeforeReady.singleInstanceOk)) {
+    Dump-InstallerDiagnostics 'Suite E4 Tray crashed before service readiness'
+    Fail "[Suite E4] Tray failed pre-readiness startup probe: $($trayBeforeReady | ConvertTo-Json -Compress)"
+  }
+  $trayReconnected = Assert-TrayPipeProbeHealthy -Context 'Suite E4 (post-start reconnect)'
+  Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite E4 (post-start reconnect)'
+  Write-Host "Suite E4 passed: Tray survived pre-readiness state (initial scmState=$($trayBeforeReady.scmState), initial pipe=$($trayBeforeReady.pipeAvailable)) and reconnected cleanly (pipeAvailable=$($trayReconnected.pipeAvailable))."
 
   # Clean uninstall before Suite C so Suite C starts from version-stamped previous build (6.0.0 -> 6.0.1)
   $uninstBeforeC = Invoke-SilentExecutable -ExePath (Join-Path $Script:InstallDir 'unins000.exe') -LogName 'pre-suite-c-uninstall.log'
@@ -692,6 +803,7 @@ try {
   Assert-NoHkcuTrayStartup -Context 'Suite D (post-uninstall)'
   Assert-NoFirewallRule -Context 'Suite D (post-uninstall)'
   Assert-NoArpEntry -Context 'Suite D (post-uninstall)'
+  Assert-NoOrphanInstallProcesses -Context 'Suite D (post-uninstall)'
   if (Test-Path -LiteralPath $Script:InstallDir) {
     $leftovers = @(Get-ChildItem -LiteralPath $Script:InstallDir -Recurse -Force -ErrorAction SilentlyContinue)
     if ($leftovers.Count -gt 0) {
@@ -751,13 +863,23 @@ try {
     previousTestVersion = $PreviousTestVersion
     suites = [ordered]@{
       cleanSilentInstall = 'PASS'
+      scmAutoStartAndRecoveryConfig = 'PASS (AUTO_START + LocalService + RESTART; reboot itself is manual-only)'
+      binaryVersionConsistency = "PASS (ARP + Tray + PipeHost + HTTP /api/config = $ExpectedVersion)"
       trayHeadlessPipeProbe = 'PASS (no interactive GUI tested)'
-      versionStampedUpgrade = "PASS ($PreviousTestVersion -> $ExpectedVersion, $($sentinelFiles.Count) ProgramData files SHA-256 unchanged)"
+      serviceSurvivesTrayExit = 'PASS (service PID unchanged and HTTP/WS/Pipe healthy)'
+      trayWhileServiceStopped = 'PASS'
+      trayBeforeReadinessAndReconnect = 'PASS'
+      versionStampedUpgradeWhileRunning = "PASS ($PreviousTestVersion -> $ExpectedVersion, $($sentinelFiles.Count) ProgramData files SHA-256 unchanged)"
       sameVersionIdempotency = "PASS ($ExpectedVersion -> $ExpectedVersion)"
       stoppedServiceUpgrade = 'PASS'
-      uninstallAndProgramDataSurvival = 'PASS'
+      uninstallAndProgramDataSurvival = 'PASS (zero orphan processes, zero registry/firewall/service leftovers)'
       reinstallReusesData = 'PASS'
       occupiedPortFailureVisibility = 'PASS'
+    }
+    manualOnlyNotVerifiedInCi = [ordered]@{
+      windowsRebootAutoStart = 'NOT_TESTED_IN_CI (manual required: see docs/MANUAL-TRAY-CHECKLIST.md)'
+      secondDeviceLanAccess = 'NOT_TESTED_IN_CI (manual required: see docs/MANUAL-TRAY-CHECKLIST.md)'
+      interactiveTrayGui = 'NOT_TESTED_IN_CI (manual required: see docs/MANUAL-TRAY-CHECKLIST.md)'
     }
   }
   Write-Output ($summary | ConvertTo-Json -Depth 5)

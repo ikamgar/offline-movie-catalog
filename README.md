@@ -69,6 +69,9 @@ Run `MovieCatalog-Setup-x64.exe` on 64-bit Windows 10/11 (or Windows Server). Th
 - **Silent install / uninstall (automation)**:
   `MovieCatalog-Setup-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
   `"C:\Program Files\MovieCatalog\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
+- **Documentation & verification**:
+  - Persian Windows User Guide (نصب، SmartScreen/SHA-256، LAN، پشتیبان‌گیری، عیب‌یابی): [`docs/WINDOWS-USER-GUIDE-FA.md`](docs/WINDOWS-USER-GUIDE-FA.md)
+  - Manual Windows System Tray & Desktop Checklist (for release sign-off): [`docs/MANUAL-TRAY-CHECKLIST.md`](docs/MANUAL-TRAY-CHECKLIST.md)
 
 ### Windows — Portable / Manual (`Start.bat`)
 

@@ -100,6 +100,15 @@ if ($null -eq $manifest.pipeHost -or [string]::IsNullOrWhiteSpace([string]$manif
 if ($null -eq $manifest.tray -or [string]::IsNullOrWhiteSpace([string]$manifest.tray.exeSha256)) {
   Fail 'Invalid manifest tray metadata (missing exeSha256).'
 }
+$stagedPkgPath = Join-Path $AppDir 'package.json'
+if (-not (Test-Path -LiteralPath $stagedPkgPath -PathType Leaf)) {
+  Fail "Missing staged app/package.json at $stagedPkgPath"
+}
+$stagedPkg = Get-Content -LiteralPath $stagedPkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$expectedAppVersion = ([string]$stagedPkg.version).Trim()
+if ([string]::IsNullOrWhiteSpace($expectedAppVersion) -or ([string]$manifest.version).Trim() -ne $expectedAppVersion) {
+  Fail "Version mismatch between staged app/package.json ('$expectedAppVersion') and manifest.json ('$($manifest.version)')."
+}
 
 # 3. Verify bundled node.exe version, architecture, platform, and SHA-256
 $actualSha = Get-Sha256Lower -FilePath $RuntimeNode -Label 'runtime\node.exe'
@@ -193,6 +202,16 @@ if ($null -eq $trayPe) {
 }
 if ($trayPe.Machine -ne 0x8664 -or $trayPe.Subsystem -ne 2) {
   Fail ("MovieCatalog.Tray.exe must be an x64 Windows GUI (WinExe) binary (Machine=0x{0:X4}, Subsystem={1})." -f $trayPe.Machine, $trayPe.Subsystem)
+}
+
+# Verify Windows PE FileVersion metadata on PipeHost and Tray matches app/package.json version
+$pipeVerInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($PipeHostExe)
+if ([string]::IsNullOrWhiteSpace($pipeVerInfo.FileVersion) -or (-not $pipeVerInfo.FileVersion.StartsWith($expectedAppVersion))) {
+  Fail "MovieCatalog.PipeHost.exe FileVersion mismatch: expected prefix '$expectedAppVersion', got '$($pipeVerInfo.FileVersion)'."
+}
+$trayVerInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($TrayExe)
+if ([string]::IsNullOrWhiteSpace($trayVerInfo.FileVersion) -or (-not $trayVerInfo.FileVersion.StartsWith($expectedAppVersion))) {
+  Fail "MovieCatalog.Tray.exe FileVersion mismatch: expected prefix '$expectedAppVersion', got '$($trayVerInfo.FileVersion)'."
 }
 
 # 4. Verify required entry points, scripts, static assets, and fonts

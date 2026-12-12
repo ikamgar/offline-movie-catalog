@@ -206,25 +206,27 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
       assert.ok(verify.includes(script), `verify-package.ps1 must verify ${script}`);
     }
 
-    // CI workflow preserves all Phase 1-3 steps and adds Phase 4 build + test + artifact upload without continue-on-error or GitHub Releases
+    // CI workflow preserves all Phase 1-3 steps and adds Phase 4/5 dynamic version + build + test + artifact upload without continue-on-error or GitHub Releases
     for (const step of [
       'npm run lint',
       'npm test',
       'dotnet test windows/MovieCatalog.sln -c Release',
+      'APP_VERSION=',
       'prepare-package.ps1',
       'verify-package.ps1',
       'smoke-test.ps1',
       'test-service-lifecycle.ps1',
       'test-tray-integration.ps1',
-      `MovieCatalog-v${pkg.version}-windows-x64-package`,
+      'MovieCatalog-v${{ env.APP_VERSION }}-windows-x64-package',
       'build-installer.ps1',
       'test-installer.ps1',
-      `MovieCatalog-v${pkg.version}-windows-x64-setup`,
+      'MovieCatalog-v${{ env.APP_VERSION }}-windows-x64-setup',
       'MovieCatalog-Setup-x64.exe',
       'MovieCatalog-Setup-x64.exe.sha256'
     ]) {
       assert.ok(workflow.includes(step), `windows-package.yml missing required step/artifact: ${step}`);
     }
+    assert.equal(workflow.includes(`v${pkg.version}`), false, 'windows-package.yml must derive version dynamically from package.json rather than hardcoding it');
     assert.equal(/continue-on-error\s*:\s*true/i.test(workflow), false, 'windows-package.yml must not use continue-on-error: true');
     assert.equal(/gh release|softprops\/action-gh-release|create-release/i.test(workflow), false, 'windows-package.yml must not create GitHub Releases in Phase 4');
 
@@ -306,5 +308,124 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
       stopAuthCleanup();
       await new Promise((resolve) => httpServer.close(resolve));
     }
+  });
+
+  it('Phase 5: unifies version metadata from package.json across PipeHost, Tray, installer, and E2E verification', () => {
+    const prepare = readRepoFile('scripts', 'windows', 'prepare-package.ps1');
+    const verify = readRepoFile('scripts', 'windows', 'verify-package.ps1');
+    const testInstaller = readRepoFile('scripts', 'windows', 'test-installer.ps1');
+
+    for (const prop of [
+      '-p:GenerateAssemblyInfo=true',
+      '-p:Version=$appVersion',
+      '-p:AssemblyVersion=$appVersionNumeric',
+      '-p:FileVersion=$appVersionNumeric',
+      '-p:InformationalVersion=$appVersion'
+    ]) {
+      const count = prepare.split(prop).length - 1;
+      assert.equal(count, 2, `prepare-package.ps1 must pass ${prop} to both PipeHost and Tray builds (found ${count})`);
+    }
+
+    assert.ok(verify.includes('FileVersionInfo]::GetVersionInfo($PipeHostExe)'));
+    assert.ok(verify.includes('FileVersionInfo]::GetVersionInfo($TrayExe)'));
+    assert.ok(verify.includes('Version mismatch between staged app/package.json'));
+
+    for (const e2eCheck of [
+      'Assert-ServiceAutoStartAndRecoveryConfig',
+      'Assert-BinaryVersionConsistency',
+      'Assert-NoOrphanInstallProcesses',
+      'Suite B2: Service Survives Tray Exit',
+      'Suite E3 & E4: Recovery',
+      'manualOnlyNotVerifiedInCi',
+      'windowsRebootAutoStart',
+      'secondDeviceLanAccess'
+    ]) {
+      assert.ok(testInstaller.includes(e2eCheck), `test-installer.ps1 missing Phase 5 E2E check: ${e2eCheck}`);
+    }
+  });
+
+  it('Phase 5: release-windows.yml enforces strict tag gating, pinned SHA actions, single build, SHA-256 verification, and least-privilege publish permissions', () => {
+    const rel = readRepoFile('.github', 'workflows', 'release-windows.yml');
+
+    // Trigger & strict semver tag gating (rejects prerelease suffixes)
+    assert.ok(rel.includes("- 'v*.*.*'"), 'release-windows.yml must trigger on v*.*.* tags');
+    assert.ok(rel.includes('^v([0-9]+\\.[0-9]+\\.[0-9]+)$'), 'release-windows.yml must reject prerelease tags as stable');
+    assert.ok(rel.includes('package.json'), 'release-windows.yml must verify tag matches package.json version');
+    assert.ok(rel.includes('gh release view'), 'release-windows.yml must fail if release already exists');
+    assert.ok(rel.includes('--verify-tag'), 'release-windows.yml must publish with gh release create --verify-tag');
+    assert.equal(/continue-on-error\s*:\s*true/i.test(rel), false, 'release-windows.yml must never use continue-on-error: true');
+
+    // Single installer build + SHA-256 verification before and after E2E + before publish
+    const buildCalls = (rel.match(/build-installer\.ps1/g) || []).length;
+    assert.equal(buildCalls, 1, 'release-windows.yml must build the installer exactly ONCE');
+    assert.ok(rel.includes('test-installer.ps1'), 'release-windows.yml must run full E2E installer tests');
+    assert.ok(rel.includes('sha256sum -c MovieCatalog-Setup-x64.exe.sha256'), 'publish-release must re-verify SHA-256 before publishing');
+
+    // Least privilege: contents: write must appear ONLY once (on publish-release job)
+    const writePerms = rel.match(/contents:\s*write/g) || [];
+    assert.equal(writePerms.length, 1, 'contents: write must appear ONLY on the publish-release job');
+    const publishIdx = rel.indexOf('publish-release:');
+    const writeIdx = rel.indexOf('contents: write');
+    assert.ok(publishIdx > 0 && writeIdx > publishIdx, 'contents: write must be scoped exclusively to publish-release');
+
+    // Every GitHub Action `uses:` must be pinned to an immutable 40-char commit SHA
+    const usesLines = rel.split(/\r?\n/).filter((l) => /^\s*uses:\s*/.test(l));
+    assert.ok(usesLines.length >= 5, 'Expected at least 5 action uses: entries in release-windows.yml');
+    for (const line of usesLines) {
+      assert.match(line, /@[0-9a-f]{40}(\s+#.*)?$/, `Action must be pinned to a full 40-char commit SHA: ${line.trim()}`);
+    }
+
+    // Release notes must stay honest about unsigned status and include Get-FileHash verification
+    assert.ok(rel.includes('Unsigned'), 'Release notes must transparently note unsigned status');
+    assert.ok(rel.includes('Get-FileHash'), 'Release notes must provide Get-FileHash SHA-256 verification command');
+  });
+
+  it('Phase 5: manual Tray checklist and Persian user guide meet accuracy, safety, and initial NOT TESTED invariants', () => {
+    const checklist = readRepoFile('docs', 'MANUAL-TRAY-CHECKLIST.md');
+    const faGuide = readRepoFile('docs', 'WINDOWS-USER-GUIDE-FA.md');
+    const readme = readRepoFile('README.md');
+
+    // Manual checklist: M-01..M-13 all present and initialized strictly to NOT TESTED
+    for (let i = 1; i <= 13; i++) {
+      const id = `M-${String(i).padStart(2, '0')}`;
+      assert.ok(checklist.includes(`**${id}**`), `MANUAL-TRAY-CHECKLIST.md missing row ${id}`);
+    }
+    const statusCells = checklist.split(/\r?\n/).filter((l) => /^\|\s*\*\*M-\d{2}\*\*/.test(l));
+    assert.equal(statusCells.length, 13, 'Expected 13 checklist rows in MANUAL-TRAY-CHECKLIST.md');
+    for (const row of statusCells) {
+      assert.ok(row.includes('| `NOT TESTED` |'), `Checklist row must start as NOT TESTED: ${row}`);
+      assert.equal(row.includes('| `PASS` |') || row.includes('| `FAIL` |'), false, `Checklist row must not be pre-marked PASS/FAIL: ${row}`);
+    }
+
+    // Persian guide: covers all required topics, exact ProgramData paths, quoted Program Files paths, honest SmartScreen/SHA-256
+    for (const required of [
+      'MovieCatalog-Setup-x64.exe',
+      'Get-FileHash',
+      'SmartScreen',
+      'Unsigned',
+      'MovieCatalogService',
+      'MovieCatalog-Private-LAN',
+      'MovieCatalog.Tray.exe',
+      'Exit Tray',
+      '"C:\\Program Files\\MovieCatalog"',
+      '%ProgramData%\\MovieCatalog\\Library',
+      '%ProgramData%\\MovieCatalog\\data\\orders.json',
+      '%ProgramData%\\MovieCatalog\\data\\metadata.json',
+      '%ProgramData%\\MovieCatalog\\data\\auth.json',
+      '%ProgramData%\\MovieCatalog\\data\\backups',
+      '%ProgramData%\\MovieCatalog\\data\\thumbs',
+      '%ProgramData%\\MovieCatalog\\logs',
+      '%ProgramData%\\MovieCatalog\\config.json',
+      '%ProgramData%\\MovieCatalog\\run\\stop.request',
+      'pre-install.log',
+      'post-install.log',
+      'uninstall.log'
+    ]) {
+      assert.ok(faGuide.includes(required), `WINDOWS-USER-GUIDE-FA.md missing required content: ${required}`);
+    }
+
+    // README links both Phase 5 docs
+    assert.ok(readme.includes('docs/WINDOWS-USER-GUIDE-FA.md'));
+    assert.ok(readme.includes('docs/MANUAL-TRAY-CHECKLIST.md'));
   });
 });

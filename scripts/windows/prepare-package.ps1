@@ -146,12 +146,13 @@ foreach ($relDir in $requiredDirs) {
   }
 }
 
-# Read package metadata
+# Read package metadata (single authoritative version source)
 $pkgJson = Get-Content -LiteralPath (Join-Path $RepoRoot 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$appVersion = [string]$pkgJson.version
-if ([string]::IsNullOrWhiteSpace($appVersion)) {
-  Fail 'Could not read version from package.json.'
+$appVersion = ([string]$pkgJson.version).Trim()
+if ($appVersion -notmatch '^\d+\.\d+\.\d+$') {
+  Fail "Could not read valid Major.Minor.Patch version from package.json (got '$appVersion')."
 }
+$appVersionNumeric = "$appVersion.0"
 
 # Resolve baseline commit without failing when .git is absent
 if ([string]::IsNullOrWhiteSpace($BaselineCommit)) {
@@ -346,11 +347,22 @@ try {
   Pop-Location
 }
 
-# Build tiny net48 ACL-hardened Named Pipe host helper into app\native\
+# Build tiny net48 ACL-hardened Named Pipe host helper into app\native\ with unified version metadata
 $pipeHostProj = Join-Path $RepoRoot 'windows\src\MovieCatalog.PipeHost\MovieCatalog.PipeHost.csproj'
 $tmpPipeBuildOut = Join-Path ([System.IO.Path]::GetTempPath()) ('mc-pipehost-out-' + [System.Guid]::NewGuid().ToString('N'))
 try {
-  & $dotnetCmd.Source build $pipeHostProj -c Release -p:PlatformTarget=x64 -o $tmpPipeBuildOut --nologo
+  & $dotnetCmd.Source build $pipeHostProj `
+    -c Release `
+    -p:PlatformTarget=x64 `
+    -p:GenerateAssemblyInfo=true `
+    -p:Version=$appVersion `
+    -p:AssemblyVersion=$appVersionNumeric `
+    -p:FileVersion=$appVersionNumeric `
+    -p:InformationalVersion=$appVersion `
+    -p:Product=MovieCatalog `
+    -p:Company=MovieCatalog `
+    -o $tmpPipeBuildOut `
+    --nologo
   if ($LASTEXITCODE -ne 0) {
     Fail "Failed to build MovieCatalog.PipeHost.csproj (exit code $LASTEXITCODE)"
   }
@@ -371,7 +383,7 @@ try {
 }
 $actualPipeHostSha = (Get-FileHash -LiteralPath (Join-Path $AppNativeDir 'MovieCatalog.PipeHost.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
 
-# Publish self-contained single-file WinForms Tray companion into tray\
+# Publish self-contained single-file WinForms Tray companion into tray\ with unified version metadata
 $trayProj = Join-Path $RepoRoot 'windows\src\MovieCatalog.Tray\MovieCatalog.Tray.csproj'
 & $dotnetCmd.Source publish $trayProj `
   -c Release `
@@ -380,6 +392,13 @@ $trayProj = Join-Path $RepoRoot 'windows\src\MovieCatalog.Tray\MovieCatalog.Tray
   -p:PublishSingleFile=true `
   -p:EnableCompressionInSingleFile=true `
   -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:GenerateAssemblyInfo=true `
+  -p:Version=$appVersion `
+  -p:AssemblyVersion=$appVersionNumeric `
+  -p:FileVersion=$appVersionNumeric `
+  -p:InformationalVersion=$appVersion `
+  -p:Product=MovieCatalog `
+  -p:Company=MovieCatalog `
   -p:DebugType=None `
   -p:DebugSymbols=false `
   -o $TrayDir `
