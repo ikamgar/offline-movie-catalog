@@ -32,6 +32,11 @@ jobs:
           node-version: ${{ env.PINNED_NODE_VERSION }}
           cache: npm
 
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
       - name: Install repository dependencies for CI checks
         run: npm ci
 
@@ -40,6 +45,9 @@ jobs:
 
       - name: Run unit tests
         run: npm test
+
+      - name: Run Windows .NET unit & Pipe security tests
+        run: dotnet test windows/MovieCatalog.sln -c Release --verbosity normal
 
       - name: Prepare Windows x64 package
         run: |
@@ -72,6 +80,13 @@ jobs:
         run: |
           $stageDir = Join-Path $env:RUNNER_TEMP 'stage\MovieCatalog-Windows-x64'
           & scripts/windows/test-service-lifecycle.ps1 `
+            -PackageDir $stageDir `
+            -ExpectedWinSwSha256 $env:PINNED_WINSW_SHA256
+
+      - name: Run Windows Tray & Named Pipe integration verification
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP 'stage\MovieCatalog-Windows-x64'
+          & scripts/windows/test-tray-integration.ps1 `
             -PackageDir $stageDir `
             -ExpectedWinSwSha256 $env:PINNED_WINSW_SHA256
 
