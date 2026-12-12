@@ -185,6 +185,7 @@ function Read-ServiceXmlSettings([string]$ServiceXmlPath) {
     LogDir = ''
     StopFile = ''
     ConfigPath = ''
+    PipeName = ''
     Port = ''
   }
   if (-not (Test-Path -LiteralPath $ServiceXmlPath -PathType Leaf)) {
@@ -204,6 +205,7 @@ function Read-ServiceXmlSettings([string]$ServiceXmlPath) {
         'LOG_DIR' { $result.LogDir = $val }
         'STOP_FILE' { $result.StopFile = $val }
         'CONFIG_PATH' { $result.ConfigPath = $val }
+        'PIPE_NAME' { $result.PipeName = $val }
         'PORT' { $result.Port = $val }
       }
     }
@@ -270,4 +272,49 @@ function Grant-LocalServiceAcl([string]$Path, [string]$Rights, [switch]$Tree) {
   if ($LASTEXITCODE -ne 0) {
     Fail "Failed to apply ACL '*S-1-5-19:$Rights' on '$Path': $($out -join ' ')"
   }
+}
+
+function Grant-BuiltinUsersAcl([string]$Path, [string]$Rights, [switch]$Tree) {
+  if (-not (Test-Path -LiteralPath $Path)) { return }
+  $args = @($Path, '/grant', "*S-1-5-32-545:$Rights", '/C')
+  if ($Tree) { $args += '/T' }
+  $out = & icacls @args 2>&1
+  if ($LASTEXITCODE -ne 0) {
+    Fail "Failed to apply ACL '*S-1-5-32-545:$Rights' on '$Path': $($out -join ' ')"
+  }
+}
+
+function Set-MovieCatalogServiceControlPermissions([string]$ServiceName = $Script:MovieCatalogServiceId) {
+  # Narrowly grants BUILTIN\Users (BU) Query/Start/Stop/Interrogate/ReadControl ONLY on MovieCatalogService.
+  # Explicitly excludes DC (change config), WD (write DAC), WO (write owner), SD (delete), and GA (generic all).
+  $targetAce = '(A;;CCLCSWRPWPLOCRRC;;;BU)'
+  $sdLines = @(& sc.exe sdshow $ServiceName 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    Fail "sc.exe sdshow '$ServiceName' failed: $($sdLines -join ' ')"
+  }
+  $currentSddl = (($sdLines | ForEach-Object { [string]$_ }) -join '').Trim()
+  if (-not $currentSddl.StartsWith('D:', [System.StringComparison]::Ordinal)) {
+    Fail "Unexpected SDDL format from sc.exe sdshow '$ServiceName': $currentSddl"
+  }
+
+  $saclIdx = $currentSddl.IndexOf('S:', [System.StringComparison]::Ordinal)
+  $daclPart = if ($saclIdx -ge 0) { $currentSddl.Substring(0, $saclIdx) } else { $currentSddl }
+  $saclPart = if ($saclIdx -ge 0) { $currentSddl.Substring($saclIdx) } else { '' }
+
+  if ($daclPart.IndexOf($targetAce, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+    return 'already-present'
+  }
+
+  $updatedSddl = $daclPart + $targetAce + $saclPart
+  $setOut = @(& sc.exe sdset $ServiceName $updatedSddl 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    Fail "sc.exe sdset '$ServiceName' failed: $($setOut -join ' ')"
+  }
+
+  $verifyLines = @(& sc.exe sdshow $ServiceName 2>&1)
+  $verifySddl = (($verifyLines | ForEach-Object { [string]$_ }) -join '').Trim()
+  if ($verifySddl.IndexOf($targetAce, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    Fail "SDDL verification failed for '$ServiceName'. Actual SDDL: $verifySddl"
+  }
+  return 'applied'
 }

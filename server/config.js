@@ -229,12 +229,25 @@ function resolveConfig(options) {
     ? path.normalize(stopRaw)
     : path.resolve(rootDir, stopRaw);
 
+  // ── pipeName / pipeHostExe (optional Named Pipe host bridge for Windows Service) ──
+  const hasEnvPipeName = typeof env.PIPE_NAME === 'string' && env.PIPE_NAME.trim() !== '';
+  const pipeName = hasEnvPipeName ? env.PIPE_NAME.trim() : '';
+  const hasEnvPipeHost = typeof env.PIPE_HOST_EXE === 'string' && env.PIPE_HOST_EXE.trim() !== '';
+  const pipeHostRaw = hasEnvPipeHost
+    ? env.PIPE_HOST_EXE.trim()
+    : path.join(rootDir, 'native', 'MovieCatalog.PipeHost.exe');
+  const pipeHostExe = path.isAbsolute(pipeHostRaw)
+    ? path.normalize(pipeHostRaw)
+    : path.resolve(rootDir, pipeHostRaw);
+
   return {
     port,
     libraryPath,
     dataDir,
     logDir,
     stopFile,
+    pipeName,
+    pipeHostExe,
     configPath,
     usedConfigFile,
     hasFatal: messages.some((m) => m.level === 'error'),

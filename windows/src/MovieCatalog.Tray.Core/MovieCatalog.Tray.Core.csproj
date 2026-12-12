@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>MovieCatalog.Tray.Core</AssemblyName>
+    <RootNamespace>MovieCatalog.Tray.Core</RootNamespace>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <Deterministic>true</Deterministic>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\MovieCatalog.PipeCore\PipeJson.cs" Link="PipeCore\PipeJson.cs" />
+    <Compile Include="..\MovieCatalog.PipeCore\PipeProtocol.cs" Link="PipeCore\PipeProtocol.cs" />
+    <Compile Include="..\MovieCatalog.PipeCore\NamedPipeSecurity.cs" Link="PipeCore\NamedPipeSecurity.cs" />
+    <Compile Include="..\MovieCatalog.PipeCore\WindowsNamedPipeTransport.cs" Link="PipeCore\WindowsNamedPipeTransport.cs" />
+  </ItemGroup>
+</Project>

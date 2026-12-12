@@ -1496,6 +1496,26 @@ function createServer(options) {
     return { lag: probe.result, phases: reconcilePhases };
   }
 
+  function getServiceRuntimeStatus() {
+    const addr = httpServer.address();
+    const listeningPort = addr && typeof addr === 'object' ? addr.port : port;
+    return {
+      serviceReady: !!httpServer.listening && !stopping,
+      reconciling: !!scanning,
+      version: APP_VERSION,
+      port: listeningPort,
+      pid: process.pid,
+      uptimeSec: Math.floor(process.uptime()),
+      moviesCount: indexer.count,
+      gamesCount: indexer.getGames().length,
+      ordersCount: orderManager.count,
+      wsClients: wsServer ? wsServer.getClientCount() : 0,
+      libraryExists: fs.existsSync(LIBRARY_PATH),
+      libraryPath: LIBRARY_PATH,
+      dataDir
+    };
+  }
+
   return {
     app,
     httpServer,
@@ -1511,7 +1531,8 @@ function createServer(options) {
     start,
     stop,
     whenReconciled,
-    getStartupProbe
+    getStartupProbe,
+    getServiceRuntimeStatus
   };
 }
 
@@ -1524,6 +1545,7 @@ if (require.main === module) {
   // logging under logs/, fatal handlers and the Stop.bat stop-file watch.
   const { resolveConfig, formatConfigMessages, CONFIG_ERROR_EXIT_CODE } = require('./server/config');
   const { armStopWatch } = require('./server/stop-file');
+  const { createPipeBridge } = require('./server/pipe-bridge');
 
   const cfg = resolveConfig();
   logger.init({ dir: cfg.logDir });
@@ -1550,6 +1572,25 @@ if (require.main === module) {
   // bilingual line on the console, exit 1 (supervisor may restart).
   logger.installFatalHandlers({ onExit: (code) => process.exit(code) });
 
+  const pipeBridge = createPipeBridge({
+    pipeName: cfg.pipeName,
+    exePath: cfg.pipeHostExe,
+    getStatus: () => ({
+      ...server.getServiceRuntimeStatus(),
+      logDir: cfg.logDir,
+      configPath: cfg.configPath,
+      ...logger.getLastDiagnostic()
+    }),
+    getDiagnostics: () => ({
+      ...server.getServiceRuntimeStatus(),
+      logDir: cfg.logDir,
+      ...logger.getLastDiagnostic(),
+      recentLogTail: logger.getRecentLines(20, 8192)
+    }),
+    log: (m) => logger.info(m),
+    warn: (m) => logger.warn(m)
+  });
+
   // Stop.bat / Windows Service stop writes stopFile; a stale file from a
   // previous run is removed at arm time so the fresh server is not instantly
   // stopped (see server/stop-file.js for why that is safe).
@@ -1559,7 +1600,7 @@ if (require.main === module) {
     onStopped: () => {
       console.log('\n  [SERVER] Stop request (Stop.bat) — shutting down... / درخواست توقف — سرور بسته می‌شود...');
       logger.info('stop request received (stop.request)');
-      server.stop()
+      Promise.all([pipeBridge.stop(), server.stop()])
         .then(() => { logger.info('shutdown complete'); process.exit(0); })
         .catch(() => process.exit(1));
     }
@@ -1568,6 +1609,7 @@ if (require.main === module) {
   logger.info(`starting v${APP_VERSION} port=${cfg.port} library=${cfg.libraryPath} data=${cfg.dataDir}`);
   server.start().then(({ port }) => {
     logger.info(`listening on port ${port}`);
+    pipeBridge.start();
   });
 
   let shutdownCount = 0;
@@ -1581,7 +1623,7 @@ if (require.main === module) {
     console.log('\n  [SERVER] Shutting down...');
     logger.info(`graceful shutdown (${signal})`);
     if (stopWatch) stopWatch.stop();
-    server.stop()
+    Promise.all([pipeBridge.stop(), server.stop()])
       .then(() => { logger.info('shutdown complete'); process.exit(0); })
       .catch(() => process.exit(1));
   }

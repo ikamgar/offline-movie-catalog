@@ -1,0 +1,50 @@
+[CmdletBinding()]
+param(
+  [string]$PackageDir = '',
+  [string]$RegistryPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+  [string]$ValueName = 'MovieCatalogTray'
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+if ($env:OS -ne 'Windows_NT') {
+  Write-Error 'install-tray-startup.ps1 requires Windows.'
+  exit 1
+}
+
+if ([string]::IsNullOrWhiteSpace($PackageDir)) {
+  $trayExe = Join-Path $PSScriptRoot 'MovieCatalog.Tray.exe'
+  if (-not (Test-Path -LiteralPath $trayExe -PathType Leaf)) {
+    $parent = Split-Path -Path $PSScriptRoot -Parent
+    $trayExe = Join-Path $parent 'tray\MovieCatalog.Tray.exe'
+  }
+} else {
+  $trayExe = Join-Path (Resolve-Path -LiteralPath $PackageDir).Path 'tray\MovieCatalog.Tray.exe'
+}
+
+if (-not (Test-Path -LiteralPath $trayExe -PathType Leaf)) {
+  Write-Error "MovieCatalog.Tray.exe not found at: $trayExe"
+  exit 1
+}
+$trayExe = (Resolve-Path -LiteralPath $trayExe).Path
+
+if (-not (Test-Path -LiteralPath $RegistryPath)) {
+  $null = New-Item -Path $RegistryPath -Force
+}
+
+$commandValue = "`"$trayExe`""
+$existing = (Get-ItemProperty -Path $RegistryPath -Name $ValueName -ErrorAction SilentlyContinue).$ValueName
+$action = if ($existing -eq $commandValue) { 'already-installed' } else { 'installed' }
+
+Set-ItemProperty -Path $RegistryPath -Name $ValueName -Value $commandValue -Type String
+
+$result = [ordered]@{
+  ok = $true
+  action = $action
+  registryPath = $RegistryPath
+  valueName = $ValueName
+  trayExe = $trayExe
+  command = $commandValue
+}
+Write-Output ($result | ConvertTo-Json -Depth 4)

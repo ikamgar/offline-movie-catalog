@@ -7,6 +7,7 @@ param(
   [string]$LogDir = '',
   [string]$StopFile = '',
   [string]$ConfigPath = '',
+  [string]$PipeName = 'MovieCatalogServicePipe',
   [int]$Port = 0,
   [string]$ExpectedWinSwSha256 = '77bc980a0ad882ada588d7682ad4281fcdf4a540e6dd599e35d3a28d1f622448'
 )
@@ -35,6 +36,7 @@ if ([string]::IsNullOrWhiteSpace($DataDir)) { $DataDir = Join-Path $ProgramDataR
 if ([string]::IsNullOrWhiteSpace($LogDir)) { $LogDir = Join-Path $ProgramDataRoot 'logs' }
 if ([string]::IsNullOrWhiteSpace($StopFile)) { $StopFile = Join-Path $ProgramDataRoot 'run\stop.request' }
 if ([string]::IsNullOrWhiteSpace($ConfigPath)) { $ConfigPath = Join-Path $ProgramDataRoot 'config.json' }
+if ([string]::IsNullOrWhiteSpace($PipeName)) { $PipeName = 'MovieCatalogServicePipe' }
 
 $runDir = Split-Path -Path $StopFile -Parent
 
@@ -53,7 +55,13 @@ foreach ($writableDir in @($LibraryPath, $DataDir, $LogDir, $runDir)) {
 }
 if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
   Grant-LocalServiceAcl -Path $ConfigPath -Rights '(R)'
+  Grant-BuiltinUsersAcl -Path $ConfigPath -Rights '(R)'
 }
+
+# Grant standard local users read-only log visibility so unprivileged Tray can display log excerpts and open Explorer
+Grant-BuiltinUsersAcl -Path $paths.PackageRoot -Rights '(OI)(CI)(RX)' -Tree
+Grant-BuiltinUsersAcl -Path $ProgramDataRoot -Rights '(RX)'
+Grant-BuiltinUsersAcl -Path $LogDir -Rights '(OI)(CI)(RX)' -Tree
 
 $esc = { param([string]$v) [System.Security.SecurityElement]::Escape($v) }
 $portEnvLine = if ($Port -gt 0) {
@@ -103,7 +111,8 @@ $xmlContent = @"
   <env name="DATA_DIR" value="$(& $esc $DataDir)"/>
   <env name="LOG_DIR" value="$(& $esc $LogDir)"/>
   <env name="STOP_FILE" value="$(& $esc $StopFile)"/>
-  <env name="CONFIG_PATH" value="$(& $esc $ConfigPath)"/>$portEnvLine
+  <env name="CONFIG_PATH" value="$(& $esc $ConfigPath)"/>
+  <env name="PIPE_NAME" value="$(& $esc $PipeName)"/>$portEnvLine
 </service>
 "@
 
@@ -120,6 +129,8 @@ if ($null -eq $existing) {
   }
   $action = 'installed'
 }
+
+$scmUsersAclAction = Set-MovieCatalogServiceControlPermissions -ServiceName $Script:MovieCatalogServiceId
 
 $installedInfo = Get-MovieCatalogServiceInfo
 if ($null -eq $installedInfo) {
@@ -141,5 +152,7 @@ $result = [ordered]@{
   logDir = $LogDir
   stopFile = $StopFile
   configPath = $ConfigPath
+  pipeName = $PipeName
+  scmUsersControlAcl = $scmUsersAclAction
 }
 Write-Output ($result | ConvertTo-Json -Depth 4)

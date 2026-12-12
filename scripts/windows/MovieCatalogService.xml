@@ -39,4 +39,5 @@
   <env name="LOG_DIR" value="%ProgramData%\MovieCatalog\logs"/>
   <env name="STOP_FILE" value="%ProgramData%\MovieCatalog\run\stop.request"/>
   <env name="CONFIG_PATH" value="%ProgramData%\MovieCatalog\config.json"/>
+  <env name="PIPE_NAME" value="MovieCatalogServicePipe"/>
 </service>

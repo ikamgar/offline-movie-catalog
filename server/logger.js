@@ -22,7 +22,9 @@ let state = {
   enabled: false,
   dir: null,
   now: () => new Date(),
-  keep: KEEP_FILES
+  keep: KEEP_FILES,
+  lastWarning: null,
+  lastError: null
 };
 
 function pad(n) { return String(n).padStart(2, '0'); }
@@ -61,7 +63,9 @@ function init(options) {
     enabled: true,
     dir: opts.dir,
     now: opts.now || (() => new Date()),
-    keep: opts.keep || KEEP_FILES
+    keep: opts.keep || KEEP_FILES,
+    lastWarning: null,
+    lastError: null
   };
   try { fs.mkdirSync(state.dir, { recursive: true }); } catch { state.enabled = false; return; }
   prune();
@@ -71,9 +75,20 @@ function init(options) {
 function disable() {
   state.enabled = false;
   state.dir = null;
+  state.lastWarning = null;
+  state.lastError = null;
+}
+
+function sanitizeLine(text) {
+  let clean = String(text || '').replace(/[\r\n]+/g, ' ').trim();
+  clean = clean.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]');
+  clean = clean.replace(/(password|token|secret)\s*[:=]\s*\S+/gi, '$1=[redacted]');
+  return clean.slice(0, 240);
 }
 
 function write(level, message) {
+  if (level === 'WARN') state.lastWarning = sanitizeLine(message);
+  if (level === 'ERROR') state.lastError = sanitizeLine(message);
   if (!state.enabled) return;
   const ts = state.now().toISOString();
   const line = `${ts} ${level.padEnd(5)} ${message}\n`;
@@ -86,6 +101,34 @@ function write(level, message) {
 function info(message) { write('INFO', message); }
 function warn(message) { write('WARN', message); }
 function error(message) { write('ERROR', message); }
+
+function getLastDiagnostic() {
+  return {
+    lastWarning: state.lastWarning,
+    lastError: state.lastError
+  };
+}
+
+function getRecentLines(maxLines = 20, maxBytes = 8192) {
+  const file = currentFile();
+  if (!state.enabled || !file) return [];
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size === 0) return [];
+    const readSize = Math.min(stat.size, maxBytes);
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(readSize);
+      fs.readSync(fd, buf, 0, readSize, stat.size - readSize);
+      const lines = buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim().length > 0);
+      return lines.slice(-Math.max(1, Math.min(50, maxLines))).map(sanitizeLine);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Express middleware: one line per completed request —
@@ -138,4 +181,7 @@ function installFatalHandlers(options) {
   });
 }
 
-module.exports = { init, disable, info, warn, error, requestMiddleware, currentFile, fileNameFor, KEEP_FILES, reportFatal, installFatalHandlers };
+module.exports = {
+  init, disable, info, warn, error, requestMiddleware, currentFile, fileNameFor,
+  KEEP_FILES, reportFatal, installFatalHandlers, getLastDiagnostic, getRecentLines
+};

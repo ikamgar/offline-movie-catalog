@@ -104,6 +104,17 @@ $requiredFiles = @(
   'scripts\windows\stop-service.ps1',
   'scripts\windows\status-service.ps1',
   'scripts\windows\uninstall-service.ps1',
+  'scripts\windows\install-tray-startup.ps1',
+  'scripts\windows\uninstall-tray-startup.ps1',
+  'server\pipe-bridge.js',
+  'windows\MovieCatalog.sln',
+  'windows\src\MovieCatalog.PipeCore\PipeJson.cs',
+  'windows\src\MovieCatalog.PipeCore\PipeProtocol.cs',
+  'windows\src\MovieCatalog.PipeCore\NamedPipeSecurity.cs',
+  'windows\src\MovieCatalog.PipeCore\WindowsNamedPipeTransport.cs',
+  'windows\src\MovieCatalog.PipeHost\MovieCatalog.PipeHost.csproj',
+  'windows\src\MovieCatalog.Tray.Core\MovieCatalog.Tray.Core.csproj',
+  'windows\src\MovieCatalog.Tray\MovieCatalog.Tray.csproj',
   'assets\fonts\Vazirmatn-Variable.woff2',
   'assets\fonts\OFL.txt',
   'js\package.json',
@@ -181,16 +192,30 @@ if ($hostNodeInfo -ne $expectedHostInfo) {
   Fail "Build host Node mismatch: expected '$expectedHostInfo', found '$hostNodeInfo'. Pin Node v$NodeVersion x64 on the build runner."
 }
 
+# Verify .NET 8 SDK for building PipeHost (net48) and self-contained win-x64 Tray
+$dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
+if (-not $dotnetCmd) {
+  Fail '.NET 8 SDK (dotnet) is required on the build host to compile MovieCatalog.PipeHost.exe and MovieCatalog.Tray.exe.'
+}
+$dotnetVersion = (& $dotnetCmd.Source --version 2>$null)
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($dotnetVersion)) {
+  Fail 'Failed to query dotnet --version on build host.'
+}
+
 # Recreate clean staging tree
 if (Test-Path -LiteralPath $OutputDir) {
   Remove-Item -LiteralPath $OutputDir -Recurse -Force
 }
 $RuntimeDir = Join-Path $OutputDir 'runtime'
 $AppDir = Join-Path $OutputDir 'app'
+$AppNativeDir = Join-Path $AppDir 'native'
 $ServiceDir = Join-Path $OutputDir 'service'
+$TrayDir = Join-Path $OutputDir 'tray'
 $null = New-Item -ItemType Directory -Path $RuntimeDir -Force
 $null = New-Item -ItemType Directory -Path $AppDir -Force
+$null = New-Item -ItemType Directory -Path $AppNativeDir -Force
 $null = New-Item -ItemType Directory -Path $ServiceDir -Force
+$null = New-Item -ItemType Directory -Path $TrayDir -Force
 
 # Acquire and verify official pinned win-x64 node.exe
 $StagedNodeExe = Join-Path $RuntimeDir 'node.exe'
@@ -317,6 +342,58 @@ try {
   Pop-Location
 }
 
+# Build tiny net48 ACL-hardened Named Pipe host helper into app\native\
+$pipeHostProj = Join-Path $RepoRoot 'windows\src\MovieCatalog.PipeHost\MovieCatalog.PipeHost.csproj'
+$tmpPipeBuildOut = Join-Path ([System.IO.Path]::GetTempPath()) ('mc-pipehost-out-' + [System.Guid]::NewGuid().ToString('N'))
+try {
+  & $dotnetCmd.Source build $pipeHostProj -c Release -p:PlatformTarget=x64 -o $tmpPipeBuildOut --nologo
+  if ($LASTEXITCODE -ne 0) {
+    Fail "Failed to build MovieCatalog.PipeHost.csproj (exit code $LASTEXITCODE)"
+  }
+  $builtPipeHost = Join-Path $tmpPipeBuildOut 'MovieCatalog.PipeHost.exe'
+  if (-not (Test-Path -LiteralPath $builtPipeHost -PathType Leaf)) {
+    Fail "MovieCatalog.PipeHost.exe missing after build at $builtPipeHost"
+  }
+  $StagedPipeHostExe = Join-Path $AppNativeDir 'MovieCatalog.PipeHost.exe'
+  Copy-Item -LiteralPath $builtPipeHost -Destination $StagedPipeHostExe -Force
+  $builtPipeCfg = Join-Path $tmpPipeBuildOut 'MovieCatalog.PipeHost.exe.config'
+  if (Test-Path -LiteralPath $builtPipeCfg -PathType Leaf) {
+    Copy-Item -LiteralPath $builtPipeCfg -Destination (Join-Path $AppNativeDir 'MovieCatalog.PipeHost.exe.config') -Force
+  }
+} finally {
+  if (Test-Path -LiteralPath $tmpPipeBuildOut) {
+    Remove-Item -LiteralPath $tmpPipeBuildOut -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+$actualPipeHostSha = (Get-FileHash -LiteralPath (Join-Path $AppNativeDir 'MovieCatalog.PipeHost.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+
+# Publish self-contained single-file WinForms Tray companion into tray\
+$trayProj = Join-Path $RepoRoot 'windows\src\MovieCatalog.Tray\MovieCatalog.Tray.csproj'
+& $dotnetCmd.Source publish $trayProj `
+  -c Release `
+  -r win-x64 `
+  --self-contained true `
+  -p:PublishSingleFile=true `
+  -p:EnableCompressionInSingleFile=true `
+  -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:DebugType=None `
+  -p:DebugSymbols=false `
+  -o $TrayDir `
+  --nologo
+if ($LASTEXITCODE -ne 0) {
+  Fail "Failed to publish MovieCatalog.Tray.csproj (exit code $LASTEXITCODE)"
+}
+Get-ChildItem -LiteralPath $TrayDir -Filter '*.pdb' -Recurse -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+$StagedTrayExe = Join-Path $TrayDir 'MovieCatalog.Tray.exe'
+if (-not (Test-Path -LiteralPath $StagedTrayExe -PathType Leaf)) {
+  Fail "MovieCatalog.Tray.exe missing after publish at $StagedTrayExe"
+}
+$actualTrayExeSha = (Get-FileHash -LiteralPath $StagedTrayExe -Algorithm SHA256).Hash.ToLowerInvariant()
+
+foreach ($trayScript in @('install-tray-startup.ps1', 'uninstall-tray-startup.ps1')) {
+  Copy-Item -LiteralPath (Join-Path $RepoRoot "scripts\windows\$trayScript") -Destination (Join-Path $TrayDir $trayScript) -Force
+}
+
 # Inspect sharp optional dependency inside staged app/ using bundled node.exe
 $sharpProbeScript = @'
 const path = require('path');
@@ -391,13 +468,29 @@ $manifest = [ordered]@{
     serviceName = 'MovieCatalogService'
     serviceAccount = 'NT AUTHORITY\LocalService'
   }
+  pipeHost = [ordered]@{
+    exePath = 'app/native/MovieCatalog.PipeHost.exe'
+    exeSha256 = $actualPipeHostSha
+    targetFramework = 'net48'
+    architecture = 'x64'
+    pipeName = 'MovieCatalogServicePipe'
+  }
+  tray = [ordered]@{
+    exePath = 'tray/MovieCatalog.Tray.exe'
+    exeSha256 = $actualTrayExeSha
+    targetFramework = 'net8.0-windows'
+    architecture = 'x64'
+    deploymentMode = 'self-contained single-file win-x64'
+    startupScripts = @('tray/install-tray-startup.ps1', 'tray/uninstall-tray-startup.ps1')
+  }
   entryPoints = [ordered]@{
     server = 'app/server.js'
     supervisor = 'app/scripts/supervisor.js'
     printUrls = 'app/scripts/print-urls.js'
     stopService = 'app/scripts/stop-service.js'
+    tray = 'tray/MovieCatalog.Tray.exe'
   }
-  packagedDirectories = @('server', 'backend', 'css', 'js', 'assets', 'scripts', 'node_modules')
+  packagedDirectories = @('server', 'backend', 'css', 'js', 'assets', 'scripts', 'native', 'node_modules')
   writablePathsNote = 'When run as a Windows Service (service\MovieCatalogService.xml), writable paths reside under %ProgramData%\MovieCatalog (data, Library, logs, run, config.json). Manual Start.bat execution preserves app-relative defaults unless overridden by env vars.'
   builtAtUtc = (Get-Date).ToUniversalTime().ToString('o')
 }
@@ -406,31 +499,46 @@ Write-Utf8NoBom -Path (Join-Path $OutputDir 'manifest.json') -Content ($manifest
 
 # Write README-Windows.txt
 $readmeLines = @(
-  "MovieCatalog v$appVersion - Windows x64 Package (Phase 2 Windows Service)",
-  "===========================================================================",
+  "MovieCatalog v$appVersion - Windows x64 Package (Service + System Tray)",
+  "======================================================================",
   "",
   "Layout:",
-  "  runtime\node.exe      Bundled Node.js v$NodeVersion (Windows x64)",
-  "  app\                  Application source, static assets, and production node_modules",
-  "  service\              WinSW v$WinSwVersion service wrapper, XML config, license, and PowerShell scripts",
-  "  manifest.json         Package metadata, checksums, and dependency status",
+  "  runtime\node.exe                    Bundled Node.js v$NodeVersion (Windows x64)",
+  "  app\                                Application source, assets, production node_modules, native\MovieCatalog.PipeHost.exe",
+  "  service\                            WinSW v$WinSwVersion service wrapper, XML config, license, and PowerShell scripts",
+  "  tray\                               Native Windows System Tray companion (MovieCatalog.Tray.exe) + HKCU startup scripts",
+  "  manifest.json                       Package metadata, checksums, and dependency status",
   "",
-  "Windows Service management (run in an elevated Administrator PowerShell):",
+  "1. Windows Service installation & management (run in an elevated Administrator PowerShell):",
   "  powershell -ExecutionPolicy Bypass -File service\install-service.ps1",
   "  powershell -ExecutionPolicy Bypass -File service\start-service.ps1",
   "  powershell -ExecutionPolicy Bypass -File service\stop-service.ps1",
   "  powershell -ExecutionPolicy Bypass -File service\uninstall-service.ps1",
   "",
-  "Check service status (unprivileged):",
+  "2. System Tray companion (runs unprivileged as the signed-in Windows user):",
+  "  Launch Tray manually:     tray\MovieCatalog.Tray.exe",
+  "  Register at user sign-in: powershell -ExecutionPolicy Bypass -File tray\install-tray-startup.ps1",
+  "  Remove from sign-in:      powershell -ExecutionPolicy Bypass -File tray\uninstall-tray-startup.ps1",
+  "  Note: Choosing 'Exit Tray' closes only the tray UI and leaves MovieCatalogService running.",
+  "",
+  "3. Check service status (unprivileged):",
   "  powershell -ExecutionPolicy Bypass -File service\status-service.ps1",
   "",
-  "Service runtime data & logs:",
+  "4. Service runtime data & logs:",
   "  %ProgramData%\MovieCatalog\Library\      Poster library + .trash",
   "  %ProgramData%\MovieCatalog\data\         Catalog cache, orders, metadata, auth, backups, thumbs",
   "  %ProgramData%\MovieCatalog\logs\         Application + WinSW logs",
   "  %ProgramData%\MovieCatalog\config.json   Optional port/path overrides",
   "",
-  "Manual execution (when service is NOT running):",
+  "5. Manual interactive testing on desktop:",
+  "  Double-click tray\MovieCatalog.Tray.exe (or click its notification-area icon) to verify:",
+  "  - 'Open MovieCatalog' opens http://localhost:<port>/",
+  "  - 'Service status: ...' opens Status window with LAN URLs and sanitized log excerpt",
+  "  - Start / Restart / Stop control MovieCatalogService without UAC prompts once installed",
+  "  - Closing Status window minimizes/hides without exiting Tray",
+  "  - 'Exit Tray' removes the tray icon while MovieCatalogService keeps serving",
+  "",
+  "Manual fallback execution (when service is NOT installed/running):",
   "  app\Start.bat",
   "  or: runtime\node.exe app\scripts\supervisor.js"
 )
@@ -439,4 +547,6 @@ Write-Utf8NoBom -Path (Join-Path $OutputDir 'README-Windows.txt') -Content (($re
 Write-Host "Prepared Windows x64 package at: $OutputDir"
 Write-Host "Node runtime: v$NodeVersion (SHA-256: $actualNodeSha)"
 Write-Host "WinSW wrapper: v$WinSwVersion (SHA-256: $actualWinSwSha)"
+Write-Host "PipeHost binary: $actualPipeHostSha"
+Write-Host "Tray binary: $actualTrayExeSha"
 Write-Host "sharp status: installed=$($sharpStatus.installed), functional=$($sharpStatus.functional), version=$($sharpStatus.version)"

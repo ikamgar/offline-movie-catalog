@@ -27,6 +27,9 @@ $PackageDir = (Resolve-Path -LiteralPath $PackageDir).Path
 $RuntimeNode = Join-Path $PackageDir 'runtime\node.exe'
 $AppDir = Join-Path $PackageDir 'app'
 $ServiceDir = Join-Path $PackageDir 'service'
+$TrayDir = Join-Path $PackageDir 'tray'
+$TrayExe = Join-Path $TrayDir 'MovieCatalog.Tray.exe'
+$PipeHostExe = Join-Path $AppDir 'native\MovieCatalog.PipeHost.exe'
 $ServiceExe = Join-Path $ServiceDir 'MovieCatalogService.exe'
 $ServiceXml = Join-Path $ServiceDir 'MovieCatalogService.xml'
 $ServiceLicense = Join-Path $ServiceDir 'WinSW-LICENSE.txt'
@@ -34,14 +37,21 @@ $ManifestPath = Join-Path $PackageDir 'manifest.json'
 $ReadmePath = Join-Path $PackageDir 'README-Windows.txt'
 
 # 1. Verify top-level files and directories
-foreach ($reqFile in @($RuntimeNode, $ManifestPath, $ReadmePath, $ServiceExe, $ServiceXml, $ServiceLicense)) {
+foreach ($reqFile in @($RuntimeNode, $ManifestPath, $ReadmePath, $ServiceExe, $ServiceXml, $ServiceLicense, $TrayExe, $PipeHostExe)) {
   if (-not (Test-Path -LiteralPath $reqFile -PathType Leaf)) {
     Fail "Missing required package file: $reqFile"
   }
 }
-foreach ($reqDir in @($AppDir, $ServiceDir)) {
+foreach ($reqDir in @($AppDir, $ServiceDir, $TrayDir)) {
   if (-not (Test-Path -LiteralPath $reqDir -PathType Container)) {
     Fail "Missing required package directory: $reqDir"
+  }
+}
+
+foreach ($trayScript in @('install-tray-startup.ps1', 'uninstall-tray-startup.ps1')) {
+  $trayScriptPath = Join-Path $TrayDir $trayScript
+  if (-not (Test-Path -LiteralPath $trayScriptPath -PathType Leaf)) {
+    Fail "Missing required tray startup script: $trayScriptPath"
   }
 }
 
@@ -66,6 +76,12 @@ if ($manifest.architecture -ne 'x64' -or $manifest.targetPlatform -ne 'win32') {
 }
 if ($null -eq $manifest.winsw -or $manifest.winsw.version -ne "v$ExpectedWinSwVersion") {
   Fail "Invalid manifest WinSW metadata (expected v$ExpectedWinSwVersion)."
+}
+if ($null -eq $manifest.pipeHost -or [string]::IsNullOrWhiteSpace($manifest.pipeHost.exeSha256)) {
+  Fail 'Invalid manifest pipeHost metadata.'
+}
+if ($null -eq $manifest.tray -or [string]::IsNullOrWhiteSpace($manifest.tray.exeSha256)) {
+  Fail 'Invalid manifest tray metadata.'
 }
 
 # 3. Verify bundled node.exe version, architecture, platform, and SHA-256
@@ -98,6 +114,51 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedWinSwSha256)) {
 if ($parsedServiceXml.service.id -ne 'MovieCatalogService' -or $parsedServiceXml.service.serviceaccount.user -ne 'LocalService') {
   Fail "Invalid MovieCatalogService.xml identity or serviceaccount configuration."
 }
+$pipeEnvNode = @($parsedServiceXml.service.env | Where-Object { $_.name -eq 'PIPE_NAME' }) | Select-Object -First 1
+if ($null -eq $pipeEnvNode -or [string]::IsNullOrWhiteSpace([string]$pipeEnvNode.value)) {
+  Fail "MovieCatalogService.xml missing PIPE_NAME environment entry."
+}
+
+# 3c. Verify PipeHost & Tray SHA-256 checksums + PE x64 / WindowsGui subsystem header
+$actualPipeHostSha = (Get-FileHash -LiteralPath $PipeHostExe -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actualPipeHostSha -ne $manifest.pipeHost.exeSha256.ToLowerInvariant()) {
+  Fail "Staged app\native\MovieCatalog.PipeHost.exe SHA-256 mismatch."
+}
+$actualTraySha = (Get-FileHash -LiteralPath $TrayExe -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actualTraySha -ne $manifest.tray.exeSha256.ToLowerInvariant()) {
+  Fail "Staged tray\MovieCatalog.Tray.exe SHA-256 mismatch."
+}
+
+function Read-PeHeaderInfo([string]$ExePath) {
+  $fs = [System.IO.File]::OpenRead($ExePath)
+  try {
+    $br = New-Object System.IO.BinaryReader($fs)
+    $dosMagic = $br.ReadUInt16()
+    if ($dosMagic -ne 0x5A4D) { Fail "Not a valid PE MZ header: $ExePath" }
+    $fs.Seek(0x3C, [System.IO.SeekOrigin]::Begin) | Out-Null
+    $peOffset = $br.ReadInt32()
+    $fs.Seek($peOffset, [System.IO.SeekOrigin]::Begin) | Out-Null
+    $peSig = $br.ReadUInt32()
+    if ($peSig -ne 0x00004550) { Fail "Not a valid PE signature: $ExePath" }
+    $machine = $br.ReadUInt16()
+    $fs.Seek(18, [System.IO.SeekOrigin]::Current) | Out-Null # skip remainder of COFF header to OptionalHeader
+    $optMagic = $br.ReadUInt16()
+    $fs.Seek(66, [System.IO.SeekOrigin]::Current) | Out-Null # offset 68 in PE32+ OptionalHeader is Subsystem
+    $subsystem = $br.ReadUInt16()
+    return [ordered]@{ Machine = $machine; OptionalMagic = $optMagic; Subsystem = $subsystem }
+  } finally {
+    $fs.Dispose()
+  }
+}
+
+$pipeHostPe = Read-PeHeaderInfo -ExePath $PipeHostExe
+if ($pipeHostPe.Machine -ne 0x8664) {
+  Fail "MovieCatalog.PipeHost.exe is not x64 (Machine=0x$($pipeHostPe.Machine.ToString('X4')))."
+}
+$trayPe = Read-PeHeaderInfo -ExePath $TrayExe
+if ($trayPe.Machine -ne 0x8664 -or $trayPe.Subsystem -ne 2) {
+  Fail "MovieCatalog.Tray.exe must be an x64 Windows GUI (WinExe) binary (Machine=0x$($trayPe.Machine.ToString('X4')), Subsystem=$($trayPe.Subsystem))."
+}
 
 # 4. Verify required entry points, scripts, static assets, and fonts
 $requiredAppFiles = @(
@@ -114,6 +175,8 @@ $requiredAppFiles = @(
   'server\config.js',
   'server\logger.js',
   'server\stop-file.js',
+  'server\pipe-bridge.js',
+  'native\MovieCatalog.PipeHost.exe',
   'server\auth\auth.js',
   'server\orders\order-manager.js',
   'server\realtime\ws-server.js',
@@ -159,12 +222,17 @@ foreach ($rel in $forbiddenTopPaths) {
   }
 }
 
-$forbiddenPatterns = @(Get-ChildItem -LiteralPath $AppDir -Recurse -Force; Get-ChildItem -LiteralPath $ServiceDir -Recurse -Force) | Where-Object {
-  ($_.Name -like '.env*') -or ($_.Name -eq 'Thumbs.db') -or ($_.Name -eq '.DS_Store') -or ($_.Name -like '*.log') -or ($_.Name -like '*.pid')
+$forbiddenPatterns = @(
+  Get-ChildItem -LiteralPath $AppDir -Recurse -Force;
+  Get-ChildItem -LiteralPath $ServiceDir -Recurse -Force;
+  Get-ChildItem -LiteralPath $TrayDir -Recurse -Force
+) | Where-Object {
+  ($_.Name -like '.env*') -or ($_.Name -eq 'Thumbs.db') -or ($_.Name -eq '.DS_Store') -or
+  ($_.Name -like '*.log') -or ($_.Name -like '*.pid') -or ($_.Name -like '*.pdb')
 }
 if ($forbiddenPatterns) {
   $firstBad = ($forbiddenPatterns | Select-Object -First 1).FullName
-  Fail "Forbidden artifact or log file found inside staged package: $firstBad"
+  Fail "Forbidden artifact, symbol, or log file found inside staged package: $firstBad"
 }
 
 # 6. Verify production node_modules (no devDeps, no Linux native binaries)
@@ -285,6 +353,17 @@ if ($RequireSharp -and -not $probe.sharpLoaded) {
   Fail "sharp is required (-RequireSharp) but is not available: $($probe.sharpError)"
 }
 
+# 8. Verify headless Tray companion startup, single-instance guard, and SCM query
+$trayVerifyOut = @(& $TrayExe '--verify-startup' 2>&1)
+if ($LASTEXITCODE -ne 0) {
+  Fail "MovieCatalog.Tray.exe --verify-startup failed (exit $LASTEXITCODE): $($trayVerifyOut -join "`n")"
+}
+$trayVerifyJson = (($trayVerifyOut | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -Last 1).Trim()
+$trayVerify = $trayVerifyJson | ConvertFrom-Json
+if (-not $trayVerify.verifyStartupOk -or -not $trayVerify.singleInstanceOk) {
+  Fail "MovieCatalog.Tray.exe --verify-startup returned invalid health payload: $trayVerifyJson"
+}
+
 # Calculate total staged package size
 $totalBytes = (Get-ChildItem -LiteralPath $PackageDir -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
 $sizeMB = [Math]::Round($totalBytes / 1MB, 2)
@@ -299,6 +378,10 @@ $summary = [ordered]@{
   nodeExeSha256 = $actualSha
   winSwVersion = "v$ExpectedWinSwVersion"
   winSwSha256 = $actualWinSwSha
+  pipeHostSha256 = $actualPipeHostSha
+  trayExeSha256 = $actualTraySha
+  trayGuiSubsystem = $trayPe.Subsystem
+  trayVerifyStartupOk = [bool]$trayVerify.verifyStartupOk
   expressVersion = $probe.expressVersion
   wsVersion = $probe.wsVersion
   sharpAvailable = [bool]$probe.sharpLoaded

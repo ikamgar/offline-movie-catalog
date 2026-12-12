@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>MovieCatalog.PipeHost</AssemblyName>
+    <RootNamespace>MovieCatalog.PipeHost</RootNamespace>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>7.3</LangVersion>
+    <Deterministic>true</Deterministic>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\MovieCatalog.PipeCore\PipeJson.cs" Link="PipeCore\PipeJson.cs" />
+    <Compile Include="..\MovieCatalog.PipeCore\PipeProtocol.cs" Link="PipeCore\PipeProtocol.cs" />
+    <Compile Include="..\MovieCatalog.PipeCore\NamedPipeSecurity.cs" Link="PipeCore\NamedPipeSecurity.cs" />
+    <Compile Include="..\MovieCatalog.PipeCore\WindowsNamedPipeTransport.cs" Link="PipeCore\WindowsNamedPipeTransport.cs" />
+  </ItemGroup>
+</Project>
