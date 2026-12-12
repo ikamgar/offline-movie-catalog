@@ -318,6 +318,16 @@ namespace MovieCatalog.PipeCore
                         Error = "Service Named Pipe is unavailable (connect timeout)."
                     };
                 }
+                catch (UnauthorizedAccessException ex)
+                {
+                    return new PipeClientResult
+                    {
+                        PipeAvailable = true,
+                        Ok = false,
+                        Code = "UNAUTHORIZED",
+                        Error = "Access to service Named Pipe was denied: " + ex.Message
+                    };
+                }
                 catch (IOException ex)
                 {
                     return new PipeClientResult
@@ -376,6 +386,16 @@ namespace MovieCatalog.PipeCore
                         Ok = false,
                         Code = ex.ErrorCode,
                         Error = ex.Message
+                    };
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    return new PipeClientResult
+                    {
+                        PipeAvailable = true,
+                        Ok = false,
+                        Code = "UNAUTHORIZED",
+                        Error = "Access to service Named Pipe was denied: " + ex.Message
                     };
                 }
                 catch (IOException ex)

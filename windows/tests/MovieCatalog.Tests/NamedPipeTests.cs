@@ -180,8 +180,9 @@ namespace MovieCatalog.Tests
                 var customClient = new WindowsNamedPipeClient(pipeName, connectTimeoutMs: 1500);
                 PipeClientResult res = await customClient.SendCommandAsync(PipeProtocol.CmdGetStatus);
                 Assert.False(res.Ok);
-                Assert.False(res.PipeAvailable);
-                Assert.Equal("PIPE_UNAVAILABLE", res.Code);
+                Assert.True(res.PipeAvailable);
+                Assert.Equal("UNAUTHORIZED", res.Code);
+                Assert.Contains("denied", res.Error, StringComparison.OrdinalIgnoreCase);
                 Assert.False(handlerCalled);
             }
         }
