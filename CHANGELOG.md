@@ -7,6 +7,30 @@ are retained in private project archives).
 Format follows [Keep a Changelog](https://keepachangelog.com/). Phases are
 not dated releases — see `git history` for dates.
 
+## [6.1.1] — 2026-12-12
+
+Windows application release: the catalog now installs as a native Windows
+app instead of running from Start.bat.
+
+### Added
+- Inno Setup installer (`MovieCatalog-Setup-x64.exe`, unsigned) bundling the
+  Node.js runtime — no separate Node install needed.
+- Windows Service (`MovieCatalogService`, WinSW) starting automatically at
+  boot, hidden, before login; data and Library preserved in
+  `%ProgramData%\MovieCatalog` across upgrade and uninstall.
+- System Tray companion (status, local/LAN addresses, start/stop/restart,
+  logs) with per-user login autostart; closing it does not stop the service.
+- Private-network-only firewall rule for LAN access.
+- Persian Windows user guide and manual Tray checklist in `docs/`.
+- Tag-gated GitHub Release workflow publishing the exact E2E-tested
+  installer with its SHA-256 checksum.
+
+### Changed
+- "All" category sorts by year descending, then ID descending (no type
+  grouping); games sort newest-first.
+- Admin panel structure, order detail, dialog accessibility/focus, and
+  responsive admin UI improvements (Phase 5).
+
 ## [6.0.1] — 2026-11-06
 
 Maintenance and repository-hygiene release following the public repository privacy and artifact audit.
