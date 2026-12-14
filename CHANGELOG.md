@@ -7,6 +7,24 @@ are retained in private project archives).
 Format follows [Keep a Changelog](https://keepachangelog.com/). Phases are
 not dated releases — see `git history` for dates.
 
+## [6.1.2] — 2026-12-14
+
+Shop-floor fixes from daily use.
+
+### Fixed
+- Library folder is writable by the normal Windows user again (poster
+  copies with TeraCopy and Add-Movie poster copy work without running
+  as administrator); applied on clean install and upgrade.
+- Print receipt: game selections are headed «بازی‌های انتخاب شده» and the
+  customer name and order notes print clearly on the receipt.
+- Admin session no longer expires and survives service restarts and
+  reboots; only logout or a password change ends it.
+
+### Changed
+- Category banner stays pinned at the top while scrolling the catalog.
+- Platform labels read PS4 / PS5; badges use distinct console identity
+  (PS4 bright blue, PS5 white/silver).
+
 ## [6.1.1] — 2026-12-12
 
 Windows application release: the catalog now installs as a native Windows
