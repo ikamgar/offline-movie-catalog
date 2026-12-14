@@ -1498,7 +1498,7 @@ describe('P3 — Genre Sidebar, Catalog Toolbar, Empty States & List View', () =
       bannerName: document.querySelector('#categoryBannerName')?.textContent.trim(),
       resultCount: document.querySelector('#catalogResultCount')?.textContent.trim()
     }));
-    assert.equal(gamesFiltered.bannerName, 'پلی‌استیشن ۵');
+    assert.equal(gamesFiltered.bannerName, 'PS5');
     assert.equal(gamesFiltered.resultCount, '۱ از ۲ بازی');
 
     // Switch back to Movies mode

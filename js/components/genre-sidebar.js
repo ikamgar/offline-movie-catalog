@@ -14,8 +14,8 @@ const MEDIA_TYPE_CATEGORIES = [
 ];
 
 const GAME_PLATFORM_CATEGORIES = [
-  { value: 'PS4', label: 'پلی‌استیشن ۴', icon: '🎮', color: '#0066CC' },
-  { value: 'PS5', label: 'پلی‌استیشن ۵', icon: '🎮', color: '#003087' },
+  { value: 'PS4', label: 'PS4', icon: '🎮', color: '#0070D1' },
+  { value: 'PS5', label: 'PS5', icon: '🎮', color: '#6E7B8C' },
 ];
 
 class GenreSidebar extends HTMLElement {
@@ -189,7 +189,7 @@ class GenreSidebar extends HTMLElement {
         return html`
         <div class="genre-item${isActive ? ' active' : ''}" data-category="${t.value}" role="button" tabindex="0" aria-pressed="${isActive ? 'true' : 'false'}">
           <span class="genre-item-color" style="background: ${t.color}"></span>
-          <span class="genre-item-name">${t.icon} ${t.label}</span>
+          <span class="genre-item-name">${t.icon} <span class="platform-label" dir="ltr">${t.label}</span></span>
           <span class="genre-item-count">${platformCounts[t.value] || 0}</span>
           ${isActive ? raw(closeBtn) : ''}
         </div>`;

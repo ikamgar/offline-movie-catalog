@@ -570,6 +570,13 @@ movie-grid {
   font-size: var(--font-size-lg);
   font-weight: var(--font-weight-bold);
   letter-spacing: 0.01em;
+  unicode-bidi: isolate;
+}
+
+.platform-label {
+  display: inline-block;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 .catalog-result-count {

@@ -297,4 +297,92 @@ describe('Sticky category banner — desktop & mobile, movies & games', { skip: 
       await context.close();
     }
   });
+
+  it('renders Latin PS4/PS5 labels with LTR isolation and visually distinct PS4 blue vs PS5 white/black badges', async () => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 800 } });
+    const page = await context.newPage();
+    try {
+      await page.goto(`http://localhost:${stub.port}/`);
+      await page.waitForFunction(() =>
+        !document.querySelector('#initialLoader') &&
+        document.querySelectorAll('movie-card').length >= 20
+      );
+
+      await page.evaluate(async () => {
+        const { store } = await import('/js/store.js');
+        await store.setMediaMode('games');
+      });
+      await page.waitForFunction(() =>
+        document.querySelectorAll('movie-card.game-card').length >= 20 &&
+        document.querySelector('#genreList .genre-item[data-category="PS4"]')
+      );
+
+      const sidebarAndBadges = await page.evaluate(() => {
+        const ps4Item = document.querySelector('#genreList .genre-item[data-category="PS4"]');
+        const ps5Item = document.querySelector('#genreList .genre-item[data-category="PS5"]');
+        const ps4Label = ps4Item?.querySelector('.platform-label');
+        const ps5Label = ps5Item?.querySelector('.platform-label');
+        const ps4Dot = ps4Item?.querySelector('.genre-item-color');
+        const ps5Dot = ps5Item?.querySelector('.genre-item-color');
+        const ps4Badge = document.querySelector('.platform-badge--ps4');
+        const ps5Badge = document.querySelector('.platform-badge--ps5');
+        const cs4 = ps4Badge ? getComputedStyle(ps4Badge) : null;
+        const cs5 = ps5Badge ? getComputedStyle(ps5Badge) : null;
+        return {
+          sidebarText: document.querySelector('#genreList')?.textContent || '',
+          ps4LabelText: ps4Label?.textContent.trim(),
+          ps5LabelText: ps5Label?.textContent.trim(),
+          ps4LabelDir: ps4Label?.getAttribute('dir'),
+          ps5LabelDir: ps5Label?.getAttribute('dir'),
+          ps4DotBg: ps4Dot ? getComputedStyle(ps4Dot).backgroundColor : '',
+          ps5DotBg: ps5Dot ? getComputedStyle(ps5Dot).backgroundColor : '',
+          ps4BadgeColor: cs4?.color,
+          ps4BadgeBgImage: cs4?.backgroundImage,
+          ps4BadgeDir: cs4?.direction,
+          ps5BadgeColor: cs5?.color,
+          ps5BadgeBgImage: cs5?.backgroundImage,
+          ps5BadgeBorderColor: cs5?.borderTopColor,
+          ps5BadgeDir: cs5?.direction
+        };
+      });
+
+      assert.equal(/پلی[‌\s]?استیشن/.test(sidebarAndBadges.sidebarText), false, 'sidebar must not contain Persian PlayStation labels');
+      assert.equal(sidebarAndBadges.ps4LabelText, 'PS4');
+      assert.equal(sidebarAndBadges.ps5LabelText, 'PS5');
+      assert.equal(sidebarAndBadges.ps4LabelDir, 'ltr');
+      assert.equal(sidebarAndBadges.ps5LabelDir, 'ltr');
+      assert.notEqual(sidebarAndBadges.ps4DotBg, sidebarAndBadges.ps5DotBg, 'PS4 and PS5 sidebar dots must have distinct colors');
+
+      // Badges: PS4 is white text on blue gradient; PS5 is dark text on white/light gradient
+      assert.equal(sidebarAndBadges.ps4BadgeColor, 'rgb(255, 255, 255)');
+      assert.notEqual(sidebarAndBadges.ps5BadgeColor, 'rgb(255, 255, 255)', 'PS5 badge text must be dark, not white');
+      assert.notEqual(sidebarAndBadges.ps4BadgeBgImage, sidebarAndBadges.ps5BadgeBgImage);
+      assert.match(sidebarAndBadges.ps5BadgeBgImage, /rgb\(255,\s*255,\s*255\)/, 'PS5 badge must have white/light gradient');
+      assert.equal(sidebarAndBadges.ps4BadgeDir, 'ltr');
+      assert.equal(sidebarAndBadges.ps5BadgeDir, 'ltr');
+
+      // Click PS4 then PS5 in sidebar and check banner text, dir, and distinct colors
+      await page.click('#genreList .genre-item[data-category="PS4"]');
+      await page.waitForFunction(() => document.querySelector('#categoryBannerName')?.textContent.trim() === 'PS4');
+      const ps4Banner = await page.evaluate(() => {
+        const el = document.querySelector('#categoryBannerName');
+        return { text: el?.textContent.trim(), dir: el?.getAttribute('dir'), color: getComputedStyle(el).color };
+      });
+      assert.equal(ps4Banner.text, 'PS4');
+      assert.equal(ps4Banner.dir, 'ltr');
+
+      await page.click('#genreList .genre-item[data-category="PS5"]');
+      await page.waitForFunction(() => document.querySelector('#categoryBannerName')?.textContent.trim() === 'PS5');
+      const ps5Banner = await page.evaluate(() => {
+        const el = document.querySelector('#categoryBannerName');
+        return { text: el?.textContent.trim(), dir: el?.getAttribute('dir'), color: getComputedStyle(el).color };
+      });
+      assert.equal(ps5Banner.text, 'PS5');
+      assert.equal(ps5Banner.dir, 'ltr');
+      assert.notEqual(ps4Banner.color, ps5Banner.color, 'PS4 and PS5 banner colors must be distinct');
+    } finally {
+      await context.close();
+    }
+  });
 });
+

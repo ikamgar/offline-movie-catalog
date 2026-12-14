@@ -411,3 +411,92 @@ test('Sticky category banner: sticks to top of .main-content with opaque surface
   assert.ok(!/banner\.style\.background\s*=/.test(gridJs), 'movie-grid.js must not overwrite opaque background shorthand with translucent rgba');
 });
 
+test('PS4/PS5 labels: Latin PS4/PS5 everywhere in js/, no Persian پلی‌استیشن text remains, with LTR bidi isolation', () => {
+  const offenders = [];
+  for (const f of JS_FILES) {
+    const content = read(f);
+    if (/پلی[‌\s]?استیشن/.test(content)) {
+      offenders.push(f);
+    }
+  }
+  assert.deepEqual(offenders, [], `Persian PlayStation display text must not remain in js/: ${offenders.join(', ')}`);
+
+  const sidebarJs = read('js/components/genre-sidebar.js');
+  const gridJs = read('js/components/movie-grid.js');
+
+  assert.match(sidebarJs, /value:\s*'PS4',\s*label:\s*'PS4'/);
+  assert.match(sidebarJs, /value:\s*'PS5',\s*label:\s*'PS5'/);
+  assert.match(sidebarJs, /class="platform-label"\s+dir="ltr"/, 'sidebar platform labels must isolate LTR inside RTL');
+
+  assert.match(gridJs, /'PS4':\s*'PS4'/);
+  assert.match(gridJs, /'PS5':\s*'PS5'/);
+  assert.match(gridJs, /selectedCategory === 'PS4' \|\| selectedCategory === 'PS5' \? 'ltr' : 'auto'/);
+});
+
+test('PS4/PS5 badge & category visual identity: distinct PlayStation blue (PS4) vs light/white with dark text (PS5), WCAG AA readable', () => {
+  const componentsCss = read('css/components.css');
+  const mainCss = read('css/main.css');
+  const sidebarJs = read('js/components/genre-sidebar.js');
+  const gridJs = read('js/components/movie-grid.js');
+
+  const badgeBase = blockFor(componentsCss, /\.platform-badge\s*\{/);
+  const ps4Block = blockFor(componentsCss, /\.platform-badge--ps4\s*\{/);
+  const ps5Block = blockFor(componentsCss, /\.platform-badge--ps5\s*\{/);
+  assert.ok(badgeBase && ps4Block && ps5Block, 'platform badge rules must exist in css/components.css');
+
+  assert.match(badgeBase, /direction:\s*ltr;/);
+  assert.match(badgeBase, /unicode-bidi:\s*isolate;/);
+  assert.match(mainCss, /\.platform-label\s*\{[\s\S]*?unicode-bidi:\s*isolate;/);
+
+  // Extract badge text colors and gradient stops
+  const ps4Color = ps4Block.match(/color:\s*(#[0-9a-fA-F]{6})/)?.[1];
+  const ps5Color = ps5Block.match(/color:\s*(#[0-9a-fA-F]{6})/)?.[1];
+  const ps4Stops = gradientStops(ps4Block.match(/background:\s*([^;]+);/)?.[1] || '');
+  const ps5Stops = gradientStops(ps5Block.match(/background:\s*([^;]+);/)?.[1] || '');
+
+  assert.ok(ps4Color && ps4Stops.length >= 2, 'PS4 badge must define gradient and text color');
+  assert.ok(ps5Color && ps5Stops.length >= 2, 'PS5 badge must define gradient and text color');
+
+  // PS4: blue surface (b > r and b > g) with bright white text; contrast >= 4.5
+  const [r4, g4, b4] = hexToRgb(ps4Stops[0]);
+  assert.ok(b4 > r4 + 100 && b4 > g4 + 40, `PS4 badge must be PlayStation blue, got ${ps4Stops[0]}`);
+  assert.ok(luminance(ps4Color) > 0.9, `PS4 badge text must be white/light, got ${ps4Color}`);
+  for (const stop of ps4Stops) {
+    assert.ok(contrast(ps4Color, stop) >= 4.5, `PS4 badge contrast ${ps4Color} on ${stop} < 4.5`);
+  }
+
+  // PS5: white/light surface (luminance > 0.75) with dark text (luminance < 0.05) and dark border; contrast >= 4.5
+  for (const stop of ps5Stops) {
+    assert.ok(luminance(stop) > 0.75, `PS5 badge surface must be white/light, got ${stop}`);
+    assert.ok(contrast(ps5Color, stop) >= 4.5, `PS5 badge contrast ${ps5Color} on ${stop} < 4.5`);
+  }
+  assert.ok(luminance(ps5Color) < 0.05, `PS5 badge text must be black/dark, got ${ps5Color}`);
+  assert.match(ps5Block, /border:\s*1px\s+solid\s+rgba\(/, 'PS5 badge must have subtle dark border for light-theme separation');
+
+  // Sidebar & banner category colors must match and be clearly distinct (not two near-identical blues)
+  const sidebarPs4 = sidebarJs.match(/value:\s*'PS4'[^}]*color:\s*'(#[0-9a-fA-F]{6})'/)?.[1];
+  const sidebarPs5 = sidebarJs.match(/value:\s*'PS5'[^}]*color:\s*'(#[0-9a-fA-F]{6})'/)?.[1];
+  const gridPs4 = gridJs.match(/'PS4':\s*'(#[0-9a-fA-F]{6})'/)?.[1];
+  const gridPs5 = gridJs.match(/'PS5':\s*'(#[0-9a-fA-F]{6})'/)?.[1];
+
+  assert.equal(sidebarPs4, gridPs4, 'PS4 sidebar and banner colors must align');
+  assert.equal(sidebarPs5, gridPs5, 'PS5 sidebar and banner colors must align');
+  assert.notEqual(sidebarPs4, sidebarPs5, 'PS4 and PS5 category colors must be distinct');
+
+  // PS5 category color must be neutral (low chroma, not dark blue) and >= 3:1 large-text readable in all 4 themes
+  const [r5, g5, b5] = hexToRgb(sidebarPs5);
+  assert.ok(Math.max(r5, g5, b5) - Math.min(r5, g5, b5) <= 40, `PS5 category color should be a neutral tone, got ${sidebarPs5}`);
+
+  const scopes = themeScopes();
+  for (const theme of ['dark', 'light', 'gaming', 'gamingLight']) {
+    const surface = scopes[theme]['--color-bg-primary'];
+    for (const [label, hex] of [['PS4', gridPs4], ['PS5', gridPs5]]) {
+      const [r, g, b] = hexToRgb(hex);
+      const compositedBg = compositeRgbaOverHex(`rgba(${r}, ${g}, ${b}, 0.12)`, surface);
+      const ratio = contrast(hex, compositedBg);
+      assert.ok(ratio >= 3.0, `${label} banner color (${hex}) on ${theme} (${compositedBg}) = ${ratio.toFixed(2)} < 3.0`);
+    }
+  }
+});
+
+

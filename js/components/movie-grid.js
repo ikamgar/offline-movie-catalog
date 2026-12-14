@@ -18,8 +18,8 @@ const CATEGORY_LABELS = {
   'Series': 'سریال',
   'Movie': 'فیلم‌ها',
   'Game': 'بازی‌ها',
-  'PS4': 'پلی‌استیشن ۴',
-  'PS5': 'پلی‌استیشن ۵',
+  'PS4': 'PS4',
+  'PS5': 'PS5',
 };
 
 const CATEGORY_COLORS = {
@@ -28,8 +28,8 @@ const CATEGORY_COLORS = {
   'Iranian': '#22C55E',
   'Animation': '#FACC15',
   'Game': '#00d4ff',
-  'PS4': '#0066CC',
-  'PS5': '#003087',
+  'PS4': '#0070D1',
+  'PS5': '#6E7B8C',
 };
 
 const LIST_KEYS = [
@@ -109,7 +109,7 @@ class MovieGrid extends HTMLElement {
       <div class="category-banner" id="categoryBanner" style="--category-banner-tint:${bgColor}; border-bottom: 2px solid ${color};">
         <div class="catalog-toolbar-start">
           <span class="category-banner-dot" id="categoryBannerDot" style="background:${color};" aria-hidden="true"></span>
-          <span class="category-banner-name" id="categoryBannerName" style="color:${color};">${esc(label)}</span>
+          <span class="category-banner-name" id="categoryBannerName" dir="${selectedCategory === 'PS4' || selectedCategory === 'PS5' ? 'ltr' : 'auto'}" style="color:${color};">${esc(label)}</span>
           <span class="catalog-result-count" id="catalogResultCount">${esc(countText)}</span>
           <button
             type="button"
@@ -456,6 +456,7 @@ class MovieGrid extends HTMLElement {
     const bgColor = this._hexToRgba(color, 0.12);
 
     nameEl.textContent = label;
+    nameEl.setAttribute('dir', selectedCategory === 'PS4' || selectedCategory === 'PS5' ? 'ltr' : 'auto');
     nameEl.style.color = color;
     if (dotEl) dotEl.style.background = color;
     banner.style.setProperty('--category-banner-tint', bgColor);

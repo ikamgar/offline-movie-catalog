@@ -1182,20 +1182,22 @@
   letter-spacing: 0.05em;
   text-transform: uppercase;
   line-height: 1.4;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 .platform-badge--ps4 {
-  background: linear-gradient(135deg, #0066CC, #004499);
+  background: linear-gradient(135deg, #0070D1, #0047AB);
   color: #FFFFFF;
-  border: 1px solid #0088EE;
-  box-shadow: 0 2px 6px rgba(0, 102, 204, 0.3);
+  border: 1px solid #38A3FF;
+  box-shadow: 0 2px 6px rgba(0, 112, 209, 0.35);
 }
 
 .platform-badge--ps5 {
-  background: linear-gradient(135deg, #003087, #001845);
-  color: #FFFFFF;
-  border: 1px solid #0050AA;
-  box-shadow: 0 2px 6px rgba(0, 48, 135, 0.3);
+  background: linear-gradient(135deg, #FFFFFF, #E5E9F0);
+  color: #0B0F19;
+  border: 1px solid rgba(15, 23, 42, 0.45);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 
 /* Platform badges on poster (top-right) */
