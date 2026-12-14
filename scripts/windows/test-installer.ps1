@@ -264,7 +264,7 @@ function Assert-NoArpEntry([string]$Context) {
 }
 
 function Assert-NarrowAcls([string]$Context) {
-  # Verify BUILTIN\Users has NO Modify/Write/FullControl on InstallDir or ProgramData\data or ProgramData\Library
+  # Verify BUILTIN\Users has NO Modify/Write/FullControl on InstallDir, ProgramData root, data, logs, run, or config.json
   $installAcl = Get-Acl -LiteralPath $Script:InstallDir
   foreach ($ace in $installAcl.Access) {
     if ($ace.IdentityReference.Value -match 'BUILTIN\\Users$' -and $ace.AccessControlType -eq 'Allow') {
@@ -277,7 +277,6 @@ function Assert-NarrowAcls([string]$Context) {
   $protectedPaths = @(
     $Script:ProgramDataDir,
     (Join-Path $Script:ProgramDataDir 'data'),
-    (Join-Path $Script:ProgramDataDir 'Library'),
     (Join-Path $Script:ProgramDataDir 'logs'),
     (Join-Path $Script:ProgramDataDir 'run')
   )
@@ -296,6 +295,48 @@ function Assert-NarrowAcls([string]$Context) {
       }
     }
   }
+
+  # Verify Library explicitly grants BUILTIN\Users Modify (OI)(CI)(M) (not FullControl) AND preserves LocalService Modify
+  $libraryDir = Join-Path $Script:ProgramDataDir 'Library'
+  $libraryAcl = Get-Acl -LiteralPath $libraryDir
+  $expectedInherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+  $modifyBit = [System.Security.AccessControl.FileSystemRights]::Modify
+  $fullBit = [System.Security.AccessControl.FileSystemRights]::FullControl
+  $usersLibraryModifyOk = $false
+  $localServiceLibraryModifyOk = $false
+  foreach ($ace in $libraryAcl.Access) {
+    $sid = ''
+    try {
+      $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+      $sid = ''
+    }
+    if ($sid -eq 'S-1-5-32-545') {
+      if ($ace.AccessControlType -eq 'Deny') {
+        Fail "[$Context] Library '$libraryDir' has an unexpected Deny ACE for BUILTIN\Users: $($ace.FileSystemRights)"
+      }
+      if (($ace.FileSystemRights -band $fullBit) -eq $fullBit) {
+        Fail "[$Context] Library '$libraryDir' grants overly broad FullControl to BUILTIN\Users (expected Modify only)."
+      }
+      if ((($ace.FileSystemRights -band $modifyBit) -eq $modifyBit) -and (($ace.InheritanceFlags -band $expectedInherit) -eq $expectedInherit)) {
+        $usersLibraryModifyOk = $true
+      }
+    }
+    if ($sid -eq 'S-1-5-19' -and $ace.AccessControlType -eq 'Allow') {
+      if ((($ace.FileSystemRights -band $modifyBit) -eq $modifyBit) -and (($ace.InheritanceFlags -band $expectedInherit) -eq $expectedInherit)) {
+        $localServiceLibraryModifyOk = $true
+      }
+    }
+  }
+  if (-not $usersLibraryModifyOk) {
+    $aceDump = ($libraryAcl.Access | ForEach-Object { "$($_.IdentityReference):$($_.AccessControlType):$($_.FileSystemRights):$($_.InheritanceFlags)" }) -join '; '
+    Fail "[$Context] Library '$libraryDir' missing required BUILTIN\Users (OI)(CI)(M) Modify ACE. Actual ACEs: $aceDump"
+  }
+  if (-not $localServiceLibraryModifyOk) {
+    $aceDump = ($libraryAcl.Access | ForEach-Object { "$($_.IdentityReference):$($_.AccessControlType):$($_.FileSystemRights):$($_.InheritanceFlags)" }) -join '; '
+    Fail "[$Context] Library '$libraryDir' missing required NT AUTHORITY\LocalService (OI)(CI)(M) Modify ACE. Actual ACEs: $aceDump"
+  }
+
   # Verify narrow BU service control SDDL (present, without DC/WD/WO/SD/GA)
   $sdLines = @(& sc.exe sdshow MovieCatalogService 2>&1)
   $sddl = (($sdLines | ForEach-Object { [string]$_ }) -join '').Trim()
@@ -304,6 +345,190 @@ function Assert-NarrowAcls([string]$Context) {
   }
   if ($sddl -match '\(A;;[^)]*(DC|WD|WO|SD|GA)[^)]*;;;BU\)') {
     Fail "[$Context] MovieCatalogService grants overly broad BU SDDL rights: $sddl"
+  }
+}
+
+function Assert-UnprivilegedLibraryWriteAndDataDenied([string]$Context, [string]$ExistingSubdir = '') {
+  $tempUserName = 'mc_inst_std'
+  $createdTempUser = $false
+  $unprivWork = Join-Path $env:SystemDrive ('MovieCatalog-InstUnpriv-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+  try {
+    $null = New-Item -ItemType Directory -Path $unprivWork -Force
+    $icaclsOut = @(& icacls $unprivWork /grant '*S-1-5-32-545:(OI)(CI)(M)' /T /C 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+      Fail "[$Context] Failed to grant BUILTIN\Users modify on '$unprivWork' (exit $LASTEXITCODE): $($icaclsOut -join ' ')"
+    }
+
+    $existingLocal = Get-LocalUser -Name $tempUserName -ErrorAction SilentlyContinue
+    if ($null -ne $existingLocal) {
+      Remove-LocalUser -Name $tempUserName
+    }
+    $pwPlain = 'McInst!7xK#' + ([Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $secPw = ConvertTo-SecureString -String $pwPlain -AsPlainText -Force
+    $null = New-LocalUser -Name $tempUserName -Password $secPw -Description 'Temp standard user for MovieCatalog Library ACL check'
+    $createdTempUser = $true
+    Add-LocalGroupMember -Group 'Users' -Member $tempUserName -ErrorAction SilentlyContinue
+
+    $unprivScriptFile = Join-Path $unprivWork 'check-library-acl.ps1'
+    $unprivResultFile = Join-Path $unprivWork 'result.json'
+    $unprivErrorFile = Join-Path $unprivWork 'error.txt'
+
+    $childScript = @'
+param(
+  [string]$LibraryDir,
+  [string]$DataDir,
+  [string]$RunDir,
+  [string]$ConfigPath,
+  [string]$ResultPath,
+  [string]$ErrorPath,
+  [string]$ExistingSubdir = ''
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+try {
+  $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = New-Object Security.Principal.WindowsPrincipal($id)
+  if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Unprivileged Library ACL check unexpectedly ran with Administrator role.'
+  }
+
+  # 1. Standard user MUST be able to create subfolder, write, modify, and delete files under Library
+  $probeDir = Join-Path $LibraryDir '_unpriv_acl_probe'
+  $probeFile = Join-Path $probeDir '0001- Poster Test.jpg'
+  try {
+    $null = New-Item -ItemType Directory -Path $probeDir -Force
+    [System.IO.File]::WriteAllBytes($probeFile, [byte[]]@(0xFF, 0xD8, 0xFF, 0xD9))
+    [System.IO.File]::WriteAllBytes($probeFile, [byte[]]@(0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9))
+    $readBack = [System.IO.File]::ReadAllBytes($probeFile)
+    if ($readBack.Length -ne 6) {
+      throw "Expected 6 bytes read back from '$probeFile', got $($readBack.Length)."
+    }
+    Remove-Item -LiteralPath $probeFile -Force
+    Remove-Item -LiteralPath $probeDir -Force
+  } finally {
+    if (Test-Path -LiteralPath $probeDir) {
+      Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+
+  # 2. If an existing Library subfolder was provided (e.g. post-upgrade reconcile), verify write/modify/delete there too
+  $existingSubdirOk = $true
+  if (-not [string]::IsNullOrWhiteSpace($ExistingSubdir)) {
+    $subProbeFile = Join-Path $ExistingSubdir '_unpriv_sub_probe.jpg'
+    try {
+      [System.IO.File]::WriteAllBytes($subProbeFile, [byte[]]@(0xFF, 0xD8, 0xFF, 0xD9))
+      [System.IO.File]::WriteAllBytes($subProbeFile, [byte[]]@(0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9))
+      Remove-Item -LiteralPath $subProbeFile -Force
+    } finally {
+      if (Test-Path -LiteralPath $subProbeFile) {
+        Remove-Item -LiteralPath $subProbeFile -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+
+  # 3. Standard user MUST be DENIED write into data\
+  $dataProbe = Join-Path $DataDir '_unpriv_denied.txt'
+  $dataWriteDenied = $false
+  try {
+    [System.IO.File]::WriteAllText($dataProbe, 'should-not-succeed')
+  } catch [System.UnauthorizedAccessException] {
+    $dataWriteDenied = $true
+  }
+  if (-not $dataWriteDenied) {
+    Remove-Item -LiteralPath $dataProbe -Force -ErrorAction SilentlyContinue
+    throw "Standard user unexpectedly succeeded writing to locked DataDir '$dataProbe'."
+  }
+
+  # 4. Standard user MUST be DENIED write into run\
+  $runProbe = Join-Path $RunDir '_unpriv_denied.txt'
+  $runWriteDenied = $false
+  try {
+    [System.IO.File]::WriteAllText($runProbe, 'should-not-succeed')
+  } catch [System.UnauthorizedAccessException] {
+    $runWriteDenied = $true
+  }
+  if (-not $runWriteDenied) {
+    Remove-Item -LiteralPath $runProbe -Force -ErrorAction SilentlyContinue
+    throw "Standard user unexpectedly succeeded writing to locked RunDir '$runProbe'."
+  }
+
+  # 5. If config.json exists, standard user MUST be DENIED opening it for write
+  $configWriteDenied = $true
+  if (-not [string]::IsNullOrWhiteSpace($ConfigPath) -and (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
+    $configWriteDenied = $false
+    $fs = $null
+    try {
+      $fs = [System.IO.File]::Open($ConfigPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write)
+    } catch [System.UnauthorizedAccessException] {
+      $configWriteDenied = $true
+    } finally {
+      if ($null -ne $fs) { $fs.Dispose() }
+    }
+    if (-not $configWriteDenied) {
+      throw "Standard user unexpectedly opened locked config.json '$ConfigPath' for write."
+    }
+  }
+
+  $out = [ordered]@{
+    ok = $true
+    isAdmin = $false
+    userName = $id.Name
+    libraryWriteOk = $true
+    existingSubdirWriteOk = $existingSubdirOk
+    dataWriteDenied = $dataWriteDenied
+    runWriteDenied = $runWriteDenied
+    configWriteDenied = $configWriteDenied
+  }
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($ResultPath, ($out | ConvertTo-Json -Depth 4), $utf8NoBom)
+} catch {
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  $errMsg = $_.Exception.Message + "`n" + $_.ScriptStackTrace
+  [System.IO.File]::WriteAllText($ErrorPath, $errMsg, $utf8NoBom)
+  exit 1
+}
+'@
+
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($unprivScriptFile, ($childScript + "`n"), $utf8NoBom)
+
+    $cred = New-Object System.Management.Automation.PSCredential(".\$tempUserName", $secPw)
+    $pwshExe = (Get-Process -Id $PID).Path
+    $argList = @(
+      '-NoProfile',
+      '-ExecutionPolicy', 'Bypass',
+      '-File', ('"' + $unprivScriptFile + '"'),
+      '-LibraryDir', ('"' + (Join-Path $Script:ProgramDataDir 'Library') + '"'),
+      '-DataDir', ('"' + (Join-Path $Script:ProgramDataDir 'data') + '"'),
+      '-RunDir', ('"' + (Join-Path $Script:ProgramDataDir 'run') + '"'),
+      '-ConfigPath', ('"' + (Join-Path $Script:ProgramDataDir 'config.json') + '"'),
+      '-ResultPath', ('"' + $unprivResultFile + '"'),
+      '-ErrorPath', ('"' + $unprivErrorFile + '"')
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ExistingSubdir)) {
+      $argList += @('-ExistingSubdir', ('"' + $ExistingSubdir + '"'))
+    }
+    $proc = Start-Process -FilePath $pwshExe -ArgumentList $argList -Credential $cred -WorkingDirectory $unprivWork -Wait -PassThru -WindowStyle Hidden
+    if ($proc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $unprivResultFile -PathType Leaf)) {
+      $detail = if (Test-Path -LiteralPath $unprivErrorFile -PathType Leaf) {
+        Get-Content -LiteralPath $unprivErrorFile -Raw -Encoding UTF8
+      } else {
+        '<no error log written>'
+      }
+      Fail "[$Context] Unprivileged Library write / data-denied check failed (exit $($proc.ExitCode)):`n$detail"
+    }
+    $resObj = Get-Content -LiteralPath $unprivResultFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($null -eq $resObj -or -not $resObj.ok -or -not $resObj.libraryWriteOk -or -not $resObj.dataWriteDenied -or -not $resObj.runWriteDenied -or -not $resObj.configWriteDenied) {
+      Fail "[$Context] Unprivileged Library write check returned unexpected payload: $($resObj | ConvertTo-Json -Compress)"
+    }
+  } finally {
+    if ($createdTempUser) {
+      try { Remove-LocalUser -Name $tempUserName -ErrorAction SilentlyContinue } catch { }
+    }
+    if (Test-Path -LiteralPath $unprivWork) {
+      Remove-Item -LiteralPath $unprivWork -Recurse -Force -ErrorAction SilentlyContinue
+    }
   }
 }
 
@@ -587,6 +812,7 @@ try {
   $svcA = Assert-ServiceInstalledAndRunning -Context 'Suite A'
   Assert-ServiceAutoStartAndRecoveryConfig -Context 'Suite A'
   Assert-NarrowAcls -Context 'Suite A'
+  Assert-UnprivilegedLibraryWriteAndDataDenied -Context 'Suite A'
   Assert-FirewallSinglePrivateRule -ExpectedPort 3000 -Context 'Suite A'
   Assert-HkcuTrayStartup -Context 'Suite A'
   Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite A'
@@ -740,6 +966,7 @@ try {
   $beforeUpgradeHashes = Get-FileHashesMap -FilePaths $sentinelFiles
 
   # Simulate an existing installation that had DelayedAutostart enabled (e.g. pre-fix WinSW <delayedAutoStart> quirk)
+  # AND lacked BUILTIN\Users write permissions on Library (pre-fix v6.1.1 ACL hardening)
   $delayOut = @(& sc.exe config MovieCatalogService start= delayed-auto 2>&1)
   if ($LASTEXITCODE -ne 0) {
     Fail "[Suite C1 (pre-upgrade)] Failed to set simulated delayed-auto start mode: $($delayOut -join ' ')"
@@ -747,6 +974,11 @@ try {
   $preDelayQc = (@(& sc.exe qc MovieCatalogService 2>&1) | ForEach-Object { [string]$_ }) -join "`n"
   if ($preDelayQc -notmatch 'DELAYED') {
     Fail "[Suite C1 (pre-upgrade)] Expected sc.exe qc to show DELAYED before upgrade simulation, got: $preDelayQc"
+  }
+  $libDirPre = Join-Path $Script:ProgramDataDir 'Library'
+  $lockLibOut = @(& icacls $libDirPre /remove:g '*S-1-5-32-545' /T /C 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    Fail "[Suite C1 (pre-upgrade)] Failed to simulate pre-fix locked Library ACL: $($lockLibOut -join ' ')"
   }
 
   # Upgrade to current build silently over running previous build
@@ -760,12 +992,13 @@ try {
   $null = Assert-ServiceInstalledAndRunning -Context 'Suite C1 (post-upgrade)'
   Assert-ServiceAutoStartAndRecoveryConfig -Context 'Suite C1 (post-upgrade)'
   Assert-NarrowAcls -Context 'Suite C1 (post-upgrade)'
+  Assert-UnprivilegedLibraryWriteAndDataDenied -Context 'Suite C1 (post-upgrade)' -ExistingSubdir $posterDir
   Assert-FirewallSinglePrivateRule -ExpectedPort 3000 -Context 'Suite C1 (post-upgrade)'
   Assert-HkcuTrayStartup -Context 'Suite C1 (post-upgrade)'
   Assert-HttpAndWsHealthy -Port 3000 -ExpectedVer $ExpectedVersion -Context 'Suite C1 (post-upgrade)'
   $null = Assert-TrayPipeProbeHealthy -Context 'Suite C1 (post-upgrade)'
   Assert-FileHashesUnchanged -BeforeMap $beforeUpgradeHashes -Context 'Suite C1 (post-upgrade)'
-  Write-Host "Suite C1 passed: real version-stamped upgrade $PreviousTestVersion -> $ExpectedVersion cleared delayed auto-start and preserved all $($sentinelFiles.Count) ProgramData files byte-for-byte."
+  Write-Host "Suite C1 passed: real version-stamped upgrade $PreviousTestVersion -> $ExpectedVersion cleared delayed auto-start, restored Library Users Modify ACL, and preserved all $($sentinelFiles.Count) ProgramData files byte-for-byte."
 
   # =========================================================================
   # C2. Same-Version Idempotent Reinstall
@@ -883,6 +1116,7 @@ try {
     previousTestVersion = $PreviousTestVersion
     suites = [ordered]@{
       cleanSilentInstall = 'PASS'
+      libraryUsersModifyAndDataLocked = 'PASS (unprivileged standard user writes Library & subfolders; denied data/run/config.json)'
       scmAutoStartAndRecoveryConfig = 'PASS (AUTO_START + LocalService + RESTART; reboot itself is manual-only)'
       binaryVersionConsistency = "PASS (ARP + Tray + PipeHost + HTTP /api/config = $ExpectedVersion)"
       trayHeadlessPipeProbe = 'PASS (no interactive GUI tested)'

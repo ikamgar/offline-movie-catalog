@@ -290,8 +290,8 @@ Remove-Item -LiteralPath "$env:ProgramData\MovieCatalog" -Recurse -Force
 - از نبود پروکسی سیستمی روی آدرس‌های محلی (`127.0.0.1` و `192.168.*`) در تنظیمات شبکهٔ ویندوز مطمئن شوید.
 
 ### ۶. خطای دسترسی پوشه / مجوزها (ACL / Access Denied)
-- پوشه‌های `data`، `Library` و `run` داخل `"%ProgramData%\MovieCatalog"` عمداً برای `BUILTIN\Users` فاقد دسترسی نوشتن هستند و فقط برای `SYSTEM`، `Administrators` و `NT AUTHORITY\LocalService` قابل نوشتن‌اند.
-- اگر پس از کپی دستی یا بازیابی پشتیبان، سرویس با خطای دسترسی مواجه شد، در PowerShell با دسترسی مدیر دستور زیر را اجرا کنید تا تمامی مجوزها به‌صورت امن بازتنظیم شوند:
+- پوشه‌های `data` و `run` و فایل `config.json` داخل `"%ProgramData%\MovieCatalog"` عمداً برای `BUILTIN\Users` فاقد دسترسی نوشتن هستند و فقط برای `SYSTEM`، `Administrators` و `NT AUTHORITY\LocalService` قابل نوشتن‌اند؛ در مقابل پوشهٔ `Library` (و زیرپوشه‌های آن) برای کاربر عادی ویندوز دسترسی `Modify` دارد تا کپی پوسترها (مثلاً با TeraCopy یا افزودن فیلم) بدون خطا انجام شود.
+- اگر پس از کپی دستی یا بازیابی پشتیبان، سرویس یا کپی پوستر با خطای دسترسی مواجه شد، در PowerShell با دسترسی مدیر دستور زیر را اجرا کنید تا تمامی مجوزها به‌صورت امن بازتنظیم شوند:
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\MovieCatalog\service\install-service.ps1" -PackageDir "C:\Program Files\MovieCatalog"
   ```

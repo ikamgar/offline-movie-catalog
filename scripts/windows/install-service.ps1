@@ -60,15 +60,26 @@ Set-HardenedAcl -Path $ProgramDataRoot -Grants @(
   '*S-1-5-32-545:(RX)'
 )
 
-# Writable service data/library/run directories: SYSTEM + Administrators Full, LocalService Modify, ZERO BUILTIN\Users access
-foreach ($writableDir in @($LibraryPath, $DataDir, $runDir)) {
-  Set-HardenedAcl -Path $writableDir -Grants @(
+# Locked service data/run directories: SYSTEM + Administrators Full, LocalService Modify, ZERO BUILTIN\Users access
+foreach ($lockedDir in @($DataDir, $runDir)) {
+  Set-HardenedAcl -Path $lockedDir -Grants @(
     '*S-1-5-18:(OI)(CI)(F)',
     '*S-1-5-32-544:(OI)(CI)(F)',
     '*S-1-5-19:(OI)(CI)(M)'
   ) -RemoveUsersRecursive
-  Grant-LocalServiceAcl -Path $writableDir -Rights '(OI)(CI)(M)' -Tree
+  Grant-LocalServiceAcl -Path $lockedDir -Rights '(OI)(CI)(M)' -Tree
 }
+
+# Library directory: SYSTEM + Administrators Full, LocalService Modify, BUILTIN\Users Modify (inherited by subfolders/files)
+# Applied on clean install AND upgrade/reinstall so normal Windows users (and TeraCopy/Add Movie) can write posters.
+Set-HardenedAcl -Path $LibraryPath -Grants @(
+  '*S-1-5-18:(OI)(CI)(F)',
+  '*S-1-5-32-544:(OI)(CI)(F)',
+  '*S-1-5-19:(OI)(CI)(M)',
+  '*S-1-5-32-545:(OI)(CI)(M)'
+)
+Grant-LocalServiceAcl -Path $LibraryPath -Rights '(OI)(CI)(M)' -Tree
+Grant-BuiltinUsersAcl -Path $LibraryPath -Rights '(OI)(CI)(M)' -Tree
 
 # Logs directory: SYSTEM + Administrators Full, LocalService Modify, BUILTIN\Users Read & Execute ONLY (no write)
 Set-HardenedAcl -Path $LogDir -Grants @(

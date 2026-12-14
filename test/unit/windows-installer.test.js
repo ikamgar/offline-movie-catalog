@@ -166,7 +166,7 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
     assert.ok(svcCommon.includes('System.Security.Cryptography.SHA256'), 'service-common.ps1 must compute SHA-256 via .NET without relying on Get-FileHash autoload');
     assert.ok(svcCommon.includes("(?i)^(.+?\\.exe)(?:\\s|$)"), 'Extract-ServiceExecutablePath must handle unquoted paths with spaces');
     assert.ok(installSvc.includes('Set-HardenedAcl -Path $ProgramDataRoot'), 'install-service.ps1 must harden ProgramData root ACL');
-    assert.ok(installSvc.includes('-RemoveUsersRecursive'), 'install-service.ps1 must remove BUILTIN\\Users ACEs from data/Library/run');
+    assert.ok(installSvc.includes('-RemoveUsersRecursive'), 'install-service.ps1 must remove BUILTIN\\Users ACEs from locked data/run directories');
     assert.ok(installSvc.includes("'*S-1-5-18:(OI)(CI)(F)'"), 'install-service.ps1 must preserve SYSTEM full control');
     assert.ok(installSvc.includes("'*S-1-5-32-544:(OI)(CI)(F)'"), 'install-service.ps1 must preserve Administrators full control');
     assert.ok(installSvc.includes('<startarguments>"%BASE%\\..\\app\\server.js"</startarguments>'), 'install-service.ps1 must quote server.js for Program Files spaces');
@@ -357,6 +357,66 @@ describe('Phase 4 - Windows Inno Setup Installer Contracts', () => {
     assert.ok(svcCommon.includes("@('config', $ServiceName, 'start=', 'auto')"), 'Set-MovieCatalogServiceImmediateAutoStart must explicitly clear delayed auto-start via sc.exe config');
     assert.ok(svcCommon.includes('DelayedAutostart'), 'Set-MovieCatalogServiceImmediateAutoStart must clear registry DelayedAutostart when non-zero');
     assert.ok(installSvc.includes('Set-MovieCatalogServiceImmediateAutoStart'), 'install-service.ps1 must reconcile immediate AUTO_START on clean install and upgrade/reinstall');
+  });
+
+  it('Library folder grants BUILTIN\\Users Modify (OI)(CI)(M) while data, run, logs, and config.json stay locked down', () => {
+    const installSvc = readRepoFile('scripts', 'windows', 'install-service.ps1');
+    const testInstaller = readRepoFile('scripts', 'windows', 'test-installer.ps1');
+
+    // Locked directories: ONLY $DataDir and $runDir use -RemoveUsersRecursive (NOT $LibraryPath)
+    assert.ok(
+      installSvc.includes('foreach ($lockedDir in @($DataDir, $runDir))'),
+      'install-service.ps1 must restrict -RemoveUsersRecursive loop to $DataDir and $runDir only'
+    );
+    assert.equal(
+      /@\([^)]*\$LibraryPath[^)]*\)/.test(installSvc.slice(installSvc.indexOf('Set-HardenedAcl -Path $ProgramDataRoot'))),
+      false,
+      'install-service.ps1 must not group $LibraryPath into a locked-down directory loop'
+    );
+
+    // Library explicitly grants SYSTEM Full, Administrators Full, LocalService Modify, and BUILTIN\Users Modify (OI)(CI)(M),
+    // and applies both LocalService and BUILTIN\Users Modify recursively so upgrade/reinstall reconciles existing subfolders/files
+    const libBlockIdx = installSvc.indexOf('Set-HardenedAcl -Path $LibraryPath');
+    assert.ok(libBlockIdx > 0, 'install-service.ps1 must configure $LibraryPath ACLs explicitly');
+    const logBlockIdx = installSvc.indexOf('Set-HardenedAcl -Path $LogDir');
+    assert.ok(logBlockIdx > libBlockIdx, 'install-service.ps1 must keep $LogDir ACL configuration separate from $LibraryPath');
+    const libBlock = installSvc.slice(libBlockIdx, logBlockIdx);
+    for (const required of [
+      "'*S-1-5-18:(OI)(CI)(F)'",
+      "'*S-1-5-32-544:(OI)(CI)(F)'",
+      "'*S-1-5-19:(OI)(CI)(M)'",
+      "'*S-1-5-32-545:(OI)(CI)(M)'",
+      "Grant-LocalServiceAcl -Path $LibraryPath -Rights '(OI)(CI)(M)' -Tree",
+      "Grant-BuiltinUsersAcl -Path $LibraryPath -Rights '(OI)(CI)(M)' -Tree"
+    ]) {
+      assert.ok(libBlock.includes(required), `install-service.ps1 $LibraryPath ACL block missing: ${required}`);
+    }
+    assert.equal(libBlock.includes('-RemoveUsersRecursive'), false, 'install-service.ps1 must NOT strip BUILTIN\\Users from $LibraryPath');
+
+    // Logs remain BUILTIN\Users RX only; config.json remains BUILTIN\Users R only
+    const logToConfig = installSvc.slice(logBlockIdx, installSvc.indexOf('$esc ='));
+    assert.ok(logToConfig.includes("'*S-1-5-32-545:(OI)(CI)(RX)'"), 'logs directory must stay BUILTIN\\Users RX only');
+    assert.ok(logToConfig.includes("'*S-1-5-32-545:(R)'"), 'config.json must stay BUILTIN\\Users Read only');
+
+    // test-installer.ps1 verifies Library allows BUILTIN\Users Modify (not FullControl) + LocalService Modify,
+    // keeps data/logs/run/config.json in protectedPaths denying Users write, runs live unprivileged write check,
+    // and simulates pre-fix locked Library before Suite C1 upgrade to prove reconcile fixes existing installs.
+    const narrowIdx = testInstaller.indexOf('function Assert-NarrowAcls');
+    const unprivIdx = testInstaller.indexOf('function Assert-UnprivilegedLibraryWriteAndDataDenied');
+    assert.ok(narrowIdx > 0 && unprivIdx > narrowIdx, 'test-installer.ps1 must define Assert-NarrowAcls and Assert-UnprivilegedLibraryWriteAndDataDenied');
+    const narrowBlock = testInstaller.slice(narrowIdx, unprivIdx);
+    const protectedListMatch = narrowBlock.match(/\$protectedPaths\s*=\s*@\([\s\S]*?\r?\n\s*\)/);
+    assert.ok(protectedListMatch, 'Assert-NarrowAcls must define $protectedPaths');
+    assert.equal(protectedListMatch[0].includes("'Library'"), false, 'Library must not be in $protectedPaths that forbid BUILTIN\\Users write');
+    for (const locked of ["'data'", "'logs'", "'run'"]) {
+      assert.ok(protectedListMatch[0].includes(locked), `$protectedPaths must still keep ${locked} locked against BUILTIN\\Users write`);
+    }
+    assert.ok(narrowBlock.includes("'config.json'"), 'Assert-NarrowAcls must still keep config.json locked against BUILTIN\\Users write');
+    assert.ok(narrowBlock.includes("S-1-5-32-545") && narrowBlock.includes("S-1-5-19"), 'Assert-NarrowAcls must verify both BUILTIN\\Users and LocalService ACEs on Library');
+    assert.ok(narrowBlock.includes('ContainerInherit') && narrowBlock.includes('ObjectInherit'), 'Assert-NarrowAcls must verify (OI)(CI) inheritance on Library');
+    assert.ok(testInstaller.includes("Assert-UnprivilegedLibraryWriteAndDataDenied -Context 'Suite A'"), 'Suite A must run unprivileged Library write + data/run/config deny check');
+    assert.ok(testInstaller.includes("icacls $libDirPre /remove:g '*S-1-5-32-545' /T /C"), 'Suite C1 must simulate pre-fix locked Library before upgrade');
+    assert.ok(testInstaller.includes("Assert-UnprivilegedLibraryWriteAndDataDenied -Context 'Suite C1 (post-upgrade)' -ExistingSubdir $posterDir"), 'Suite C1 post-upgrade must verify unprivileged write into Library and existing subfolder');
   });
 
   it('Phase 5: release-windows.yml enforces strict tag gating, pinned SHA actions, single build, SHA-256 verification, and least-privilege publish permissions', () => {
