@@ -480,9 +480,11 @@ function createServer(options) {
     log('  → Step 3: Starting WebSocket server...');
     wsServer = new WebSocketServer(httpServer, orderManager, indexer, opts.wsOptions);
 
-    // Wire logout callback: close manager sockets when session is invalidated (S10)
+    // Wire logout callback: close manager sockets when a session (or all sessions) is invalidated (S10)
     onLogout((token) => {
-      if (wsServer) wsServer.closeManagersByToken(token);
+      if (!wsServer) return;
+      if (token === null) wsServer.closeAllManagers();
+      else wsServer.closeManagersByToken(token);
     });
 
     log('  → Step 4: Initializing Movie Creator...');

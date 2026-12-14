@@ -1001,6 +1001,17 @@ class WebSocketServer {
   }
 
   /**
+   * Close all authenticated manager sockets (e.g. after password change or credential reset).
+   */
+  closeAllManagers() {
+    for (const socket of [...this._managerSockets]) {
+      try { socket.close(4001, 'Session invalidated'); } catch {}
+      this._managerSockets.delete(socket);
+      this._removeSocketInfo(socket);
+    }
+  }
+
+  /**
    * Close all connections and shut down the WebSocket server.
    */
   close() {

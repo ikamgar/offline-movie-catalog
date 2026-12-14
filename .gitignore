@@ -6,6 +6,7 @@ data/catalog.json
 data/orders.json
 data/auth.json
 data/auth.corrupt-*.json
+data/sessions.json
 data/metadata.json
 data/backups/
 data/thumbs/

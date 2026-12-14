@@ -1,7 +1,8 @@
 /**
  * Authentication Module
  *
- * Validates username/password pairs and manages session tokens.
+ * Validates username/password pairs and manages persistent, non-expiring
+ * admin session tokens (stored on disk as SHA-256 hashes in data/sessions.json).
  * Credentials stored in data/auth.json as scrypt hashes (D5).
  * ENV ADMIN_USERNAME + ADMIN_PASSWORD override for headless installs.
  */
@@ -12,11 +13,8 @@ const path = require('path');
 const { writeJsonAtomic } = require('../../backend/storage/atomic-json');
 const { recordWarning } = require('../../backend/storage/warnings');
 
-// Active sessions: token → { username, role, createdAt }
+// Active sessions: sha256(token) → { username, role, createdAt }
 const activeSessions = new Map();
-
-// Session expiration: 24 hours
-const SESSION_EXPIRY = 24 * 60 * 60 * 1000;
 
 // Rate limiting: max failures per window
 const MAX_FAILURES = 5;
@@ -28,10 +26,99 @@ const _rateLimitMap = new Map();
 // In-memory credentials (loaded from auth.json or ENV)
 let _credentials = null; // { username, hash, salt }
 let _authFilePath = null;
+let _sessionsFilePath = null;
 let _setupComplete = false;
 
-// Callback to close manager sockets for a given token
+// Callback to close manager sockets when a session (or all sessions if token === null) is invalidated
 let _onLogoutCallback = null;
+
+/**
+ * Hash a raw session token with SHA-256 so raw tokens are never persisted on disk.
+ */
+function _hashToken(token) {
+  return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+/**
+ * Persist active session hashes to data/sessions.json atomically.
+ */
+function _persistSessions() {
+  if (!_sessionsFilePath) return;
+
+  const sessions = {};
+  for (const [tokenHash, session] of activeSessions) {
+    sessions[tokenHash] = {
+      username: session.username,
+      role: session.role,
+      createdAt: session.createdAt
+    };
+  }
+
+  const dir = path.dirname(_sessionsFilePath);
+  if (!fs.existsSync(dir)) {
+    try { fs.mkdirSync(dir, { recursive: true }); } catch (mkdirErr) {
+      recordWarning({ file: _sessionsFilePath, kind: 'persist-failed', detail: mkdirErr.message, at: new Date().toISOString() });
+      console.warn(`  [AUTH] Failed to create directory for sessions.json: ${mkdirErr.message}`);
+      return;
+    }
+  }
+
+  try {
+    writeJsonAtomic(_sessionsFilePath, { version: 1, sessions });
+  } catch (writeErr) {
+    recordWarning({ file: _sessionsFilePath, kind: 'persist-failed', detail: writeErr.message, at: new Date().toISOString() });
+    console.warn(`  [AUTH] Failed to persist sessions.json: ${writeErr.message}`);
+  }
+}
+
+/**
+ * Load persisted session hashes from data/sessions.json.
+ * Missing file is normal; corrupt/invalid file logs a warning and starts empty.
+ */
+function _loadSessions() {
+  activeSessions.clear();
+  if (!_sessionsFilePath || !_setupComplete || !_credentials) return;
+  if (!fs.existsSync(_sessionsFilePath)) return;
+
+  try {
+    const raw = fs.readFileSync(_sessionsFilePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.sessions || typeof parsed.sessions !== 'object' || Array.isArray(parsed.sessions)) {
+      throw new Error('invalid sessions.json structure');
+    }
+
+    for (const [tokenHash, entry] of Object.entries(parsed.sessions)) {
+      if (!/^[0-9a-f]{64}$/.test(tokenHash)) continue;
+      if (!entry || typeof entry !== 'object') continue;
+      if (typeof entry.username !== 'string' || entry.username !== _credentials.username) continue;
+      if (entry.role !== 'admin') continue;
+      const createdAt = typeof entry.createdAt === 'number' && Number.isFinite(entry.createdAt)
+        ? entry.createdAt
+        : Date.parse(entry.createdAt);
+      if (!Number.isFinite(createdAt)) continue;
+      activeSessions.set(tokenHash, {
+        username: entry.username,
+        role: 'admin',
+        createdAt
+      });
+    }
+  } catch (err) {
+    activeSessions.clear();
+    recordWarning({ file: _sessionsFilePath, kind: 'corrupt-sessions', detail: err.message, at: new Date().toISOString() });
+    console.warn(`  [AUTH] Corrupt sessions.json (${err.message}) — starting with empty sessions`);
+  }
+}
+
+/**
+ * Invalidate all active sessions (used on password change or credential reset/setup).
+ */
+function invalidateAllSessions() {
+  activeSessions.clear();
+  _persistSessions();
+  if (_onLogoutCallback) {
+    _onLogoutCallback(null);
+  }
+}
 
 /**
  * Derive a key from password using scrypt (built-in, no deps).
@@ -61,13 +148,14 @@ function _constantTimeCompare(a, b) {
 }
 
 /**
- * Load credentials from auth.json or ENV.
+ * Load credentials from auth.json or ENV, then load persisted sessions from sessions.json.
  * @param {string} dataDir - The data directory path
  */
 function loadCredentials(dataDir) {
   // Reset rate limits when reloading credentials
   _rateLimitMap.clear();
   _authFilePath = path.join(dataDir, 'auth.json');
+  _sessionsFilePath = path.join(dataDir, 'sessions.json');
 
   // ENV override takes priority
   const envUser = process.env.ADMIN_USERNAME;
@@ -76,6 +164,7 @@ function loadCredentials(dataDir) {
     const { hash, salt } = _hashPassword(envPass);
     _credentials = { username: envUser, hash, salt };
     _setupComplete = true;
+    _loadSessions();
     return;
   }
 
@@ -86,6 +175,7 @@ function loadCredentials(dataDir) {
       if (data && data.username && data.hash && data.salt) {
         _credentials = { username: data.username, hash: data.hash, salt: data.salt };
         _setupComplete = true;
+        _loadSessions();
         return;
       }
     } catch {
@@ -97,9 +187,13 @@ function loadCredentials(dataDir) {
     }
   }
 
-  // No credentials yet
+  // No credentials yet (fresh install or credential reset) — drop any prior sessions
   _credentials = null;
   _setupComplete = false;
+  activeSessions.clear();
+  if (fs.existsSync(_sessionsFilePath)) {
+    _persistSessions();
+  }
 }
 
 /**
@@ -170,6 +264,7 @@ function setupAdmin(username, password, req) {
 
   _credentials = nextCredentials;
   _setupComplete = true;
+  invalidateAllSessions();
 
   return { success: true };
 }
@@ -244,7 +339,7 @@ function getRetryAfter(username, ip) {
 }
 
 /**
- * Change the admin password.
+ * Change the admin password. Invalidates all existing sessions on success.
  */
 function changePassword(currentPassword, newPassword, username) {
   if (!_credentials) {
@@ -294,47 +389,52 @@ function changePassword(currentPassword, newPassword, username) {
   }
 
   _credentials = nextCredentials;
+  invalidateAllSessions();
 
   return { success: true };
 }
 
 /**
- * Create a new session for an authenticated user.
+ * Create a new persistent, non-expiring session for an authenticated user.
  */
 function createSession(username) {
   const token = crypto.randomBytes(32).toString('hex');
-  activeSessions.set(token, {
+  const tokenHash = _hashToken(token);
+  activeSessions.set(tokenHash, {
     username,
     role: 'admin',
     createdAt: Date.now()
   });
+  _persistSessions();
   return token;
 }
 
 /**
  * Validate a session token and return the session data.
+ * Sessions do not expire on time; they remain valid until explicit logout,
+ * password change, or credential reset.
  */
 function validateSession(token) {
-  if (!token) return null;
+  if (!token || typeof token !== 'string') return null;
 
-  const session = activeSessions.get(token);
+  const tokenHash = _hashToken(token);
+  const session = activeSessions.get(tokenHash);
   if (!session) return null;
-
-  // Check expiration
-  if (Date.now() - session.createdAt > SESSION_EXPIRY) {
-    activeSessions.delete(token);
-    return null;
-  }
 
   return session;
 }
 
 /**
- * Invalidate a session (logout).
+ * Invalidate a session (logout) and persist the removal.
  * Calls the onLogout callback to close manager WebSockets.
  */
 function invalidateSession(token) {
-  activeSessions.delete(token);
+  if (typeof token === 'string' && token.length > 0) {
+    const tokenHash = _hashToken(token);
+    if (activeSessions.delete(tokenHash)) {
+      _persistSessions();
+    }
+  }
   if (_onLogoutCallback) {
     _onLogoutCallback(token);
   }
@@ -342,6 +442,7 @@ function invalidateSession(token) {
 
 /**
  * Set a callback to be called when a session is invalidated (for closing WS).
+ * Callback receives the raw token on single-session logout, or null when all sessions are invalidated.
  */
 function onLogout(callback) {
   _onLogoutCallback = callback;
@@ -356,26 +457,9 @@ function getSessionRole(token) {
 }
 
 /**
- * Clean up expired sessions.
+ * Kept as a no-op for shutdown callers (sessions no longer run periodic expiry cleanup).
  */
-function cleanupExpiredSessions() {
-  const now = Date.now();
-  for (const [token, session] of activeSessions) {
-    if (now - session.createdAt > SESSION_EXPIRY) {
-      activeSessions.delete(token);
-    }
-  }
-}
-
-// Run cleanup every hour
-let _cleanupInterval = setInterval(cleanupExpiredSessions, 60 * 60 * 1000);
-
-function stopAuthCleanup() {
-  if (_cleanupInterval) {
-    clearInterval(_cleanupInterval);
-    _cleanupInterval = null;
-  }
-}
+function stopAuthCleanup() {}
 
 module.exports = {
   loadCredentials,
@@ -389,6 +473,7 @@ module.exports = {
   createSession,
   validateSession,
   invalidateSession,
+  invalidateAllSessions,
   onLogout,
   getSessionRole,
   stopAuthCleanup

@@ -274,4 +274,190 @@ describe('Auth (characterization)', () => {
       assert.equal(validateCredentials('admin', 'newvalidpassword123', '127.0.0.1'), false);
     });
   });
+
+  describe('persistent non-expiring sessions (data/sessions.json)', () => {
+    const crypto = require('crypto');
+    const authModule = require('../../server/auth/auth');
+
+    function createTempAuthDir(username = 'admin', password = 'shoppassword123') {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-sessions-'));
+      const dataDir = path.join(tmpDir, 'data');
+      fs.mkdirSync(dataDir, { recursive: true });
+      const saltBytes = crypto.randomBytes(16);
+      const hash = crypto.scryptSync(password, saltBytes, 64).toString('hex');
+      fs.writeFileSync(path.join(dataDir, 'auth.json'), JSON.stringify({
+        username,
+        hash,
+        salt: saltBytes.toString('hex'),
+        createdAt: new Date().toISOString()
+      }));
+      return dataDir;
+    }
+
+    it('persists SHA-256 token hashes (not raw tokens) and survives simulated server restart', () => {
+      const dataDir = createTempAuthDir();
+      loadCredentials(dataDir);
+
+      const token = createSession('admin');
+      const sessionsFile = path.join(dataDir, 'sessions.json');
+      assert.ok(fs.existsSync(sessionsFile), 'data/sessions.json must be created');
+
+      const rawOnDisk = fs.readFileSync(sessionsFile, 'utf8');
+      assert.equal(rawOnDisk.includes(token), false, 'raw token must NEVER appear in sessions.json');
+
+      const expectedHash = crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+      const parsed = JSON.parse(rawOnDisk);
+      assert.ok(parsed.sessions[expectedHash], 'SHA-256 hash key must exist in sessions.json');
+      assert.equal(parsed.sessions[expectedHash].username, 'admin');
+      assert.equal(parsed.sessions[expectedHash].role, 'admin');
+      assert.equal(typeof parsed.sessions[expectedHash].createdAt, 'number');
+
+      // Simulate full server restart by reloading from disk via a fresh module instance
+      const modPath = require.resolve('../../server/auth/auth');
+      delete require.cache[modPath];
+      const freshAuth = require('../../server/auth/auth');
+      freshAuth.loadCredentials(dataDir);
+
+      const restored = freshAuth.validateSession(token);
+      assert.ok(restored, 'session must survive server restart');
+      assert.equal(restored.username, 'admin');
+      assert.equal(restored.role, 'admin');
+      assert.equal(freshAuth.getSessionRole(token), 'admin');
+
+      // Reload into primary module handle for subsequent tests
+      loadCredentials(dataDir);
+      assert.ok(validateSession(token), 'session survives reload via loadCredentials');
+    });
+
+    it('never expires old sessions even when createdAt is years in the past', () => {
+      const dataDir = createTempAuthDir();
+      const oldToken = crypto.randomBytes(32).toString('hex');
+      const oldHash = crypto.createHash('sha256').update(oldToken, 'utf8').digest('hex');
+      const tenYearsAgo = Date.now() - (10 * 365 * 24 * 60 * 60 * 1000);
+
+      fs.writeFileSync(path.join(dataDir, 'sessions.json'), JSON.stringify({
+        version: 1,
+        sessions: {
+          [oldHash]: { username: 'admin', role: 'admin', createdAt: tenYearsAgo }
+        }
+      }));
+
+      loadCredentials(dataDir);
+      const session = validateSession(oldToken);
+      assert.ok(session, '10-year-old session must still validate with no time-based expiry');
+      assert.equal(session.username, 'admin');
+      assert.equal(session.createdAt, tenYearsAgo);
+    });
+
+    it('logout removes the persisted session from disk while preserving other active sessions', () => {
+      const dataDir = createTempAuthDir();
+      loadCredentials(dataDir);
+
+      const token1 = createSession('admin');
+      const token2 = createSession('admin');
+      invalidateSession(token1);
+
+      assert.equal(validateSession(token1), null);
+      assert.ok(validateSession(token2));
+
+      // Reload from disk to confirm logout removal was persisted
+      loadCredentials(dataDir);
+      assert.equal(validateSession(token1), null, 'logged-out session must not resurrect after restart');
+      assert.ok(validateSession(token2), 'other active session must still survive restart');
+    });
+
+    it('password change invalidates all existing sessions in memory and on disk', () => {
+      const dataDir = createTempAuthDir('admin', 'oldshoppass1');
+      loadCredentials(dataDir);
+
+      const logoutEvents = [];
+      authModule.onLogout((tok) => logoutEvents.push(tok));
+      try {
+        const t1 = createSession('admin');
+        const t2 = createSession('admin');
+
+        // Wrong current password must NOT invalidate existing sessions
+        const badRes = changePassword('wrongpass1', 'newshoppass2', 'admin');
+        assert.equal(badRes.success, false);
+        assert.ok(validateSession(t1));
+        assert.ok(validateSession(t2));
+
+        // Valid password change MUST invalidate all existing sessions and fire onLogout(null)
+        const okRes = changePassword('oldshoppass1', 'newshoppass2', 'admin');
+        assert.equal(okRes.success, true);
+        assert.equal(validateSession(t1), null);
+        assert.equal(validateSession(t2), null);
+        assert.ok(logoutEvents.includes(null), 'changePassword must trigger onLogout(null) to close all manager sockets');
+
+        // Reload from disk: invalidated sessions stay gone
+        loadCredentials(dataDir);
+        assert.equal(validateSession(t1), null);
+        assert.equal(validateSession(t2), null);
+        const persisted = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8'));
+        assert.deepEqual(persisted.sessions, {});
+      } finally {
+        authModule.onLogout(null);
+      }
+    });
+
+    it('credential reset and fresh setupAdmin clear any prior sessions', () => {
+      const dataDir = createTempAuthDir('admin', 'firstpass123');
+      loadCredentials(dataDir);
+      const oldToken = createSession('admin');
+      assert.ok(validateSession(oldToken));
+
+      // Simulate credential reset: delete auth.json and restart
+      fs.unlinkSync(path.join(dataDir, 'auth.json'));
+      loadCredentials(dataDir);
+      assert.equal(validateSession(oldToken), null, 'deleting auth.json must drop prior sessions');
+
+      const setupRes = setupAdmin('admin', 'resetpass123', { socket: { remoteAddress: '127.0.0.1' } });
+      assert.equal(setupRes.success, true);
+      assert.equal(validateSession(oldToken), null, 'prior session must stay invalid after fresh setup');
+    });
+
+    it('tolerates corrupt or invalid sessions.json without crashing startup', () => {
+      const dataDir = createTempAuthDir();
+      fs.writeFileSync(path.join(dataDir, 'sessions.json'), '{ not valid json');
+
+      assert.doesNotThrow(() => loadCredentials(dataDir));
+      assert.equal(validateSession('anything'), null);
+
+      // Corrupt schema (non-object sessions) is also tolerated
+      fs.writeFileSync(path.join(dataDir, 'sessions.json'), JSON.stringify({ version: 1, sessions: ['bad'] }));
+      assert.doesNotThrow(() => loadCredentials(dataDir));
+      assert.equal(validateSession('anything'), null);
+
+      // Creating a new session cleanly overwrites the corrupt file
+      const freshToken = createSession('admin');
+      loadCredentials(dataDir);
+      assert.ok(validateSession(freshToken), 'new session persists cleanly after recovering from corrupt file');
+    });
+
+    it('client Store._restoreAdminSession restores old localStorage sessions without client-side expiry', async () => {
+      const { Store } = await import('../../js/store.js');
+      const origStorage = globalThis.localStorage;
+      const storeMap = new Map();
+      globalThis.localStorage = {
+        getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+        setItem: (k, v) => { storeMap.set(k, String(v)); },
+        removeItem: (k) => { storeMap.delete(k); }
+      };
+      try {
+        const fiveYearsAgo = Date.now() - (5 * 365 * 24 * 60 * 60 * 1000);
+        globalThis.localStorage.setItem('mc_adminSession', JSON.stringify({
+          token: 'persisted-shop-token',
+          role: 'admin',
+          timestamp: fiveYearsAgo
+        }));
+        const clientStore = new Store();
+        clientStore._restoreAdminSession();
+        assert.equal(clientStore.state.role, 'admin');
+        assert.equal(clientStore.state.sessionToken, 'persisted-shop-token');
+      } finally {
+        if (origStorage === undefined) delete globalThis.localStorage;
+        else globalThis.localStorage = origStorage;
+      }
+    });
+  });
 });
