@@ -528,7 +528,16 @@ genre-sidebar:hover .genre-list::-webkit-scrollbar-thumb {
   flex-direction: column;
 }
 
+movie-grid {
+  display: block;
+  width: 100%;
+}
+
 .category-banner {
+  --category-banner-tint: transparent;
+  position: sticky;
+  top: 0;
+  z-index: var(--z-panel-head);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -537,6 +546,8 @@ genre-sidebar:hover .genre-list::-webkit-scrollbar-thumb {
   padding: var(--space-3) var(--space-6);
   width: 100%;
   flex-shrink: 0;
+  background-color: var(--color-bg-primary);
+  background-image: linear-gradient(var(--category-banner-tint), var(--category-banner-tint));
   border-bottom: 2px solid var(--color-border-primary);
 }
 
@@ -655,7 +666,6 @@ genre-sidebar:hover .genre-list::-webkit-scrollbar-thumb {
   flex: 1;
   padding: var(--space-6);
   padding-bottom: 150px;
-  overflow-y: auto;
 }
 
 .movie-grid {
@@ -1419,7 +1429,7 @@ selection-sidebar.collapsed {
   }
   .category-banner {
     padding: var(--space-3);
-    width: 280px;
+    width: 100%;
   }
 
   /* Customer-only search mobile */

@@ -106,7 +106,7 @@ class MovieGrid extends HTMLElement {
     const isList = viewMode === 'list';
 
     this.innerHTML = `
-      <div class="category-banner" id="categoryBanner" style="background:${bgColor}; border-bottom: 2px solid ${color};">
+      <div class="category-banner" id="categoryBanner" style="--category-banner-tint:${bgColor}; border-bottom: 2px solid ${color};">
         <div class="catalog-toolbar-start">
           <span class="category-banner-dot" id="categoryBannerDot" style="background:${color};" aria-hidden="true"></span>
           <span class="category-banner-name" id="categoryBannerName" style="color:${color};">${esc(label)}</span>
@@ -458,7 +458,7 @@ class MovieGrid extends HTMLElement {
     nameEl.textContent = label;
     nameEl.style.color = color;
     if (dotEl) dotEl.style.background = color;
-    banner.style.background = bgColor;
+    banner.style.setProperty('--category-banner-tint', bgColor);
     banner.style.borderBottomColor = color;
 
     if (countEl) {

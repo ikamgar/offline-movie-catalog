@@ -386,3 +386,28 @@ test('P5-S8-01 / S8-04 / S8-06 / S8-08 / S8-09: Responsive drawer, diagnostics c
   assert.ok(disabledRule && !/!important/.test(disabledRule), '.admin-panel-actions .btn:disabled must not rely on !important');
   assert.match(adminCss, /\.order-card-actions\s+\.btn-ghost:hover\s*\{[\s\S]*?var\(--color-bg-elevated\)/);
 });
+
+test('Sticky category banner: sticks to top of .main-content with opaque surface, proper z-index, and no double scrollbar', () => {
+  const mainCss = read('css/main.css');
+  const gridJs = read('js/components/movie-grid.js');
+
+  const bannerBlock = blockFor(mainCss, /\.category-banner\s*\{/);
+  assert.ok(bannerBlock, 'css/main.css must define .category-banner');
+  assert.match(bannerBlock, /position:\s*sticky;/, '.category-banner must be position: sticky');
+  assert.match(bannerBlock, /top:\s*0;/, '.category-banner must stick at top: 0');
+  assert.match(bannerBlock, /z-index:\s*var\(--z-panel-head\);/, '.category-banner must sit above cards and below header/modals');
+  assert.match(bannerBlock, /background-color:\s*var\(--color-bg-primary\);/, '.category-banner must have opaque theme surface base');
+  assert.match(bannerBlock, /background-image:\s*linear-gradient\(var\(--category-banner-tint\),\s*var\(--category-banner-tint\)\);/, '.category-banner must composite category tint over opaque surface');
+
+  const gridContainerBlock = blockFor(mainCss, /\.movie-grid-container\s*\{/);
+  assert.ok(gridContainerBlock, 'css/main.css must define .movie-grid-container');
+  assert.ok(!/overflow-y:\s*(auto|scroll)/.test(gridContainerBlock), '.movie-grid-container must not create a nested scrollbar');
+
+  const main600 = blockFor(mainCss, /@media\s*\(max-width:\s*600px\)\s*\{/);
+  assert.ok(main600 && !/width:\s*280px/.test(main600), 'css/main.css max-width: 600px must not shrink .category-banner to 280px');
+
+  assert.match(gridJs, /--category-banner-tint:\$\{bgColor\}/, 'movie-grid.js render() must set --category-banner-tint');
+  assert.match(gridJs, /setProperty\('--category-banner-tint',\s*bgColor\)/, 'movie-grid.js _updateCategoryBanner() must update --category-banner-tint');
+  assert.ok(!/banner\.style\.background\s*=/.test(gridJs), 'movie-grid.js must not overwrite opaque background shorthand with translucent rgba');
+});
+
