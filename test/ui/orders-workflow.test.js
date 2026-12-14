@@ -265,9 +265,90 @@ describe('P6d E5 - orders workflow UI', { skip: skipIfNoBrowser() }, () => {
 
     const idFont = await popup.$eval('.order-print-id', (el) => parseFloat(getComputedStyle(el).fontSize));
     assert.ok(idFont >= 24, `IDs must be big (>=24px), got ${idFont}px`);
+    assert.equal(await popup.locator('.order-print-customer-box').count(), 0,
+      'customer/note block must be omitted when both fields are empty');
+    assert.equal((await popup.textContent('.order-print-info')).trim(), 'تعداد فیلم: 1');
 
     await popup.close().catch(() => {});
     await closeOrder();
+  });
+
+  it('print: shows prominent escaped customer name + multi-line note block and media-aware count labels', async () => {
+    const gameOrder = {
+      id: 'order-0099',
+      number: 99,
+      createdAt: '2026-12-14T11:00:00.000Z',
+      createdBy: 'admin',
+      status: 'preparing',
+      customerName: 'محمد کریمی <img src=x>',
+      note: 'کنسول PS5 سفید\nتحویل ساعت ۵ عصر',
+      updatedAt: '2026-12-14T11:00:00.000Z',
+      movies: [
+        { uid: 'game:god of war', title: 'God of War', year: null, type: 'Game', platforms: ['PS5'] },
+        { uid: 'game:elden ring', title: 'Elden Ring', year: null, type: 'Game', platforms: ['PS4', 'PS5'] }
+      ]
+    };
+
+    const [popup] = await Promise.all([
+      page.waitForEvent('popup'),
+      page.evaluate((o) => import('/js/store.js').then((m) => m.store.printOrder(o)), gameOrder)
+    ]);
+    await popup.waitForSelector('.order-print-customer-box', { timeout: 5000 });
+
+    const metrics = await popup.evaluate(() => {
+      const box = document.querySelector('.order-print-customer-box');
+      const nameEl = document.querySelector('.order-print-customer-name');
+      const noteEl = document.querySelector('.order-print-note');
+      const infoEl = document.querySelector('.order-print-info');
+      const nameStyle = getComputedStyle(nameEl);
+      const noteStyle = getComputedStyle(noteEl);
+      const infoStyle = getComputedStyle(infoEl);
+      return {
+        nameText: nameEl.textContent,
+        noteText: noteEl.textContent,
+        infoText: infoEl.textContent.trim(),
+        injectedImgs: box.querySelectorAll('img').length,
+        nameFontSize: parseFloat(nameStyle.fontSize),
+        noteFontSize: parseFloat(noteStyle.fontSize),
+        infoFontSize: parseFloat(infoStyle.fontSize),
+        nameFontWeight: parseInt(nameStyle.fontWeight, 10),
+        noteFontWeight: parseInt(noteStyle.fontWeight, 10),
+        infoFontWeight: parseInt(infoStyle.fontWeight, 10),
+        noteWhiteSpace: noteStyle.whiteSpace
+      };
+    });
+
+    assert.equal(metrics.nameText, 'نام مشتری: محمد کریمی <img src=x>');
+    assert.equal(metrics.noteText, 'توضیحات: کنسول PS5 سفید\nتحویل ساعت ۵ عصر');
+    assert.equal(metrics.injectedImgs, 0, 'HTML tags in customerName must be escaped via textContent');
+    assert.ok(metrics.nameFontSize > metrics.infoFontSize, 'customer name must be larger than info line');
+    assert.ok(metrics.noteFontSize > metrics.infoFontSize, 'note must be larger than info line');
+    assert.ok(metrics.nameFontWeight > metrics.infoFontWeight, 'customer name must be bolder than info line');
+    assert.ok(metrics.noteFontWeight > metrics.infoFontWeight, 'note must be bolder than info line');
+    assert.equal(metrics.noteWhiteSpace, 'pre-wrap', 'note must preserve line breaks');
+    assert.equal(metrics.infoText, 'تعداد بازی: 2', 'all-games order must use تعداد بازی');
+    await popup.close().catch(() => {});
+
+    // Mixed movie + game order -> تعداد موارد: 2
+    const mixedOrder = {
+      id: 'order-0100',
+      number: 100,
+      createdAt: '2026-12-14T11:05:00.000Z',
+      createdBy: 'admin',
+      status: 'new',
+      customerName: '',
+      note: '',
+      updatedAt: '2026-12-14T11:05:00.000Z',
+      movies: [heat, gameOrder.movies[0]]
+    };
+    const [mixedPopup] = await Promise.all([
+      page.waitForEvent('popup'),
+      page.evaluate((o) => import('/js/store.js').then((m) => m.store.printOrder(o)), mixedOrder)
+    ]);
+    await mixedPopup.waitForSelector('.order-print-info', { timeout: 5000 });
+    assert.equal((await mixedPopup.textContent('.order-print-info')).trim(), 'تعداد موارد: 2');
+    assert.equal(await mixedPopup.locator('.order-print-customer-box').count(), 0);
+    await mixedPopup.close().catch(() => {});
   });
 
   it('delete skips the confirm dialog, shows the 10 s undo toast, and undo calls orders:undo', async () => {

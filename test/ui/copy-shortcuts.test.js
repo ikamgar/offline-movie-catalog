@@ -101,6 +101,47 @@ describe('D4 / FE-06 — copy, print and order snapshot use the id-vs-title help
       'series line must be the title exactly once');
     assert.equal(lines.filter((l) => l === 'Ghost Rider').length, 1,
       'game line must be the title exactly once');
+    assert.equal((await popup.textContent('h1')).trim(), 'موارد انتخاب شده (3)',
+      'mixed movie+game selection must use neutral header');
+    assert.equal(await popup.title(), 'موارد انتخاب شده (3)',
+      'mixed movie+game selection must use neutral document title');
+    await popup.close().catch(() => {});
+  });
+
+  it('printSelectedIds: uses games header/title in games mode and movies header/title in movie mode', async () => {
+    // 1. Games-only selection -> بازی‌های انتخاب شده (1)
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store.clearSelection();
+      if (!store.state.games.length) await store.setMediaMode('games');
+      else await store.setMediaMode('games');
+      store.select('game:ghost rider');
+    });
+    const [gamesPopup] = await Promise.all([
+      page.waitForEvent('popup'),
+      page.evaluate(() => import('/js/store.js').then((m) => m.store.printSelectedIds()))
+    ]);
+    await gamesPopup.waitForSelector('h1', { timeout: 4000 });
+    assert.equal((await gamesPopup.textContent('h1')).trim(), 'بازی‌های انتخاب شده (1)');
+    assert.equal(await gamesPopup.title(), 'بازی‌های انتخاب شده (1)');
+    await gamesPopup.close().catch(() => {});
+
+    // 2. Movies-only selection -> فیلم‌های انتخاب شده (2)
+    await page.evaluate(async () => {
+      const { store } = await import('/js/store.js');
+      store.clearSelection();
+      await store.setMediaMode('movies');
+      store.select('0001');
+      store.select('series:greys');
+    });
+    const [moviesPopup] = await Promise.all([
+      page.waitForEvent('popup'),
+      page.evaluate(() => import('/js/store.js').then((m) => m.store.printSelectedIds()))
+    ]);
+    await moviesPopup.waitForSelector('h1', { timeout: 4000 });
+    assert.equal((await moviesPopup.textContent('h1')).trim(), 'فیلم‌های انتخاب شده (2)');
+    assert.equal(await moviesPopup.title(), 'فیلم‌های انتخاب شده (2)');
+    await moviesPopup.close().catch(() => {});
   });
 
   it('FE-06: the order snapshot (order detail) shows ids for Movies and titles for Series/Games', async () => {

@@ -8,7 +8,7 @@
 
 import { sortMovies, compareMovies, compareAllMovies, compareGames } from './utils/sort.js';
 import { buildSearchIndex, searchItems } from './utils/search.js';
-import { idOrTitle } from './utils/helpers.js';
+import { idOrTitle, getSelectionPrintTitle, getOrderPrintCountLabel } from './utils/helpers.js';
 import { buildOrdersCsv } from './utils/csv.js';
 import syncClient from './realtime/sync-client.js';
 import { api, apiPost } from './utils/api.js';
@@ -710,6 +710,13 @@ class Store {
       'border-bottom:2px solid #333;padding-bottom:8px;margin-bottom:16px}' +
       '.order-print-head h1{font-size:22px;margin:0}' +
       '.order-print-head .order-print-date{font-size:14px;color:#444}' +
+      '.order-print-customer-box{border:2px solid #222;border-radius:6px;padding:12px 14px;' +
+      'margin-bottom:14px;background:#f7f7f7}' +
+      '.order-print-customer-name{font-size:18px;font-weight:700;color:#111;line-height:1.6}' +
+      '.order-print-note{font-size:17px;font-weight:700;color:#111;line-height:1.7;' +
+      'white-space:pre-wrap;word-break:break-word}' +
+      '.order-print-customer-name + .order-print-note{margin-top:6px;padding-top:6px;border-top:1px dashed #bbb}' +
+      '.order-print-field-label{font-weight:700}' +
       '.order-print-info{font-size:14px;color:#333;margin-bottom:14px}' +
       '.order-print-table{width:100%;border-collapse:collapse}' +
       '.order-print-table th,.order-print-table td{border:1px solid #999;' +
@@ -731,13 +738,43 @@ class Store {
     head.appendChild(date);
     doc.body.appendChild(head);
 
+    const customerName = order.customerName == null ? '' : String(order.customerName).trim();
+    const note = order.note == null ? '' : String(order.note).trim();
+    if (customerName || note) {
+      const customerBox = doc.createElement('div');
+      customerBox.className = 'order-print-customer-box';
+      if (customerName) {
+        const nameLine = doc.createElement('div');
+        nameLine.className = 'order-print-customer-name';
+        const nameLabel = doc.createElement('span');
+        nameLabel.className = 'order-print-field-label';
+        nameLabel.textContent = 'نام مشتری: ';
+        const nameValue = doc.createElement('span');
+        nameValue.className = 'order-print-field-value';
+        nameValue.textContent = customerName;
+        nameLine.appendChild(nameLabel);
+        nameLine.appendChild(nameValue);
+        customerBox.appendChild(nameLine);
+      }
+      if (note) {
+        const noteLine = doc.createElement('div');
+        noteLine.className = 'order-print-note';
+        const noteLabel = doc.createElement('span');
+        noteLabel.className = 'order-print-field-label';
+        noteLabel.textContent = 'توضیحات: ';
+        const noteValue = doc.createElement('span');
+        noteValue.className = 'order-print-field-value';
+        noteValue.textContent = note;
+        noteLine.appendChild(noteLabel);
+        noteLine.appendChild(noteValue);
+        customerBox.appendChild(noteLine);
+      }
+      doc.body.appendChild(customerBox);
+    }
+
     const info = doc.createElement('div');
     info.className = 'order-print-info';
-    const parts = [];
-    if (order.customerName) parts.push(`نام مشتری: ${order.customerName}`);
-    if (order.note) parts.push(`یادداشت: ${order.note}`);
-    parts.push(`تعداد فیلم: ${(order.movies || []).length}`);
-    info.textContent = parts.join(' — ');
+    info.textContent = getOrderPrintCountLabel(order.movies || []);
     doc.body.appendChild(info);
 
     const table = doc.createElement('table');
@@ -1165,15 +1202,18 @@ class Store {
    */
   printSelectedIds() {
     const selected = this.getSelectedMovies();
+    const headingText = getSelectionPrintTitle(selected, this._state.mediaMode);
 
     const win = window.open('', '_blank');
+    if (!win) return;
     const doc = win.document;
     doc.open();
-    doc.write('<html lang="fa" dir="rtl"><head><title>انتخاب فیلم</title>');
+    doc.write('<html lang="fa" dir="rtl"><head><meta charset="utf-8"><title></title>');
     doc.write('<link rel="stylesheet" href="' + new URL('css/print.css', document.baseURI).href + '">');
     doc.write('</head><body>');
+    doc.title = headingText;
     const h1 = doc.createElement('h1');
-    h1.textContent = `فیلم‌های انتخاب شده (${selected.length})`;
+    h1.textContent = headingText;
     doc.body.appendChild(h1);
     const pre = doc.createElement('pre');
     pre.textContent = selected.map(m => {

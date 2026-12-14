@@ -168,3 +168,81 @@ export function idOrTitle(item) {
 export function hasId(item) {
   return item != null && item.id != null && item.id !== '';
 }
+
+/**
+ * Classify a list of catalog/order items for print headers and count labels.
+ *
+ * Returns:
+ *   - 'games'  when all items are games (or list is empty/untyped and fallbackMode === 'games')
+ *   - 'movies' when all items are non-game movie-catalog items (or empty/untyped and fallbackMode === 'movies')
+ *   - 'mixed'  when items mix games and movies, or type is unknown with no fallbackMode
+ *
+ * @param {Array<object>} items
+ * @param {'movies'|'games'|null} [fallbackMode=null]
+ * @returns {'games'|'movies'|'mixed'}
+ */
+export function classifyPrintMedia(items, fallbackMode = null) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (list.length === 0) {
+    if (fallbackMode === 'games') return 'games';
+    if (fallbackMode === 'movies') return 'movies';
+    return 'mixed';
+  }
+
+  let hasGame = false;
+  let hasMovie = false;
+  let hasUnknown = false;
+
+  for (const item of list) {
+    const uid = item.uid == null ? '' : String(item.uid);
+    const type = item.type == null ? '' : String(item.type).trim();
+    if (type === 'Game' || uid.startsWith('game:')) {
+      hasGame = true;
+    } else if (type !== '' || hasId(item)) {
+      hasMovie = true;
+    } else {
+      hasUnknown = true;
+    }
+  }
+
+  if (hasUnknown) {
+    if (!hasGame && !hasMovie) {
+      if (fallbackMode === 'games') return 'games';
+      if (fallbackMode === 'movies') return 'movies';
+    }
+    return 'mixed';
+  }
+
+  if (hasGame && !hasMovie) return 'games';
+  if (hasMovie && !hasGame) return 'movies';
+  return 'mixed';
+}
+
+/**
+ * Header and document title for selection print popup.
+ *
+ * @param {Array<object>} items
+ * @param {'movies'|'games'|null} [mediaMode=null]
+ * @returns {string}
+ */
+export function getSelectionPrintTitle(items, mediaMode = null) {
+  const count = Array.isArray(items) ? items.length : 0;
+  const kind = classifyPrintMedia(items, mediaMode);
+  if (kind === 'games') return `بازی‌های انتخاب شده (${count})`;
+  if (kind === 'movies') return `فیلم‌های انتخاب شده (${count})`;
+  return `موارد انتخاب شده (${count})`;
+}
+
+/**
+ * Count label line for order print receipt.
+ *
+ * @param {Array<object>} items
+ * @returns {string}
+ */
+export function getOrderPrintCountLabel(items) {
+  const count = Array.isArray(items) ? items.length : 0;
+  const kind = classifyPrintMedia(items);
+  if (kind === 'games') return `تعداد بازی: ${count}`;
+  if (kind === 'movies') return `تعداد فیلم: ${count}`;
+  return `تعداد موارد: ${count}`;
+}
