@@ -365,7 +365,7 @@ function Assert-UnprivilegedLibraryWriteAndDataDenied([string]$Context, [string]
     }
     $pwPlain = 'McInst!7xK#' + ([Guid]::NewGuid().ToString('N').Substring(0, 8))
     $secPw = ConvertTo-SecureString -String $pwPlain -AsPlainText -Force
-    $null = New-LocalUser -Name $tempUserName -Password $secPw -Description 'Temp standard user for MovieCatalog Library ACL check'
+    $null = New-LocalUser -Name $tempUserName -Password $secPw -Description 'Temp standard user for Library ACL check'
     $createdTempUser = $true
     Add-LocalGroupMember -Group 'Users' -Member $tempUserName -ErrorAction SilentlyContinue
 
