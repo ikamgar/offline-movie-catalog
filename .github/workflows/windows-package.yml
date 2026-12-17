@@ -26,16 +26,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup pinned Node.js LTS
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ env.PINNED_NODE_VERSION }}
           cache: npm
 
       - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
 
@@ -125,7 +125,7 @@ jobs:
           Write-Host "Archive created: $($zipItem.FullName) ($([Math]::Round($zipItem.Length / 1MB, 2)) MB)"
 
       - name: Upload Windows x64 package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: MovieCatalog-v${{ env.APP_VERSION }}-windows-x64-package
           path: ${{ runner.temp }}\MovieCatalog-v${{ env.APP_VERSION }}-windows-x64-package.zip
@@ -159,7 +159,7 @@ jobs:
             -ToolDir $innoToolDir
 
       - name: Upload Windows x64 installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: MovieCatalog-v${{ env.APP_VERSION }}-windows-x64-setup
           path: |
